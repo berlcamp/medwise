@@ -130,6 +130,7 @@ export const REPORT_ACCESS_OPTIONS = [
   { value: "bulk", label: "Bulk" },
   { value: "consignment", label: "Consignment" },
   { value: "agent", label: "Agent" },
+  { value: "bulkconsignment", label: "Bulk + Consignments (profit)" },
   { value: "profit", label: "Profit (channel sub-tab)" },
   { value: "customer", label: "Customer Sales" },
   { value: "product", label: "Product Performance" },

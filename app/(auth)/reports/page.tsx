@@ -5,6 +5,7 @@ import { ChannelReports } from "@/components/reports/ChannelReports";
 import { CustomerSalesReport } from "@/components/reports/CustomerSalesReport";
 import { ExpenseReport } from "@/components/reports/ExpenseReport";
 import { ExpiryReport } from "@/components/reports/ExpiryReport";
+import { ProfitReport } from "@/components/reports/ProfitReport";
 import GLTransactionsReport from "@/components/reports/GLTransactionsReport";
 import InventoryReport from "@/components/reports/InventoryReport";
 import { PaymentMethodReport } from "@/components/reports/PaymentMethodReport";
@@ -20,6 +21,7 @@ import {
   Calendar,
   CreditCard,
   FileText,
+  Layers,
   Package,
   ShoppingCart,
   Truck,
@@ -42,6 +44,11 @@ export default function ReportsPage() {
     { value: "bulk", label: "Bulk", icon: ShoppingCart },
     { value: "consignment", label: "Consignment", icon: Truck },
     { value: "agent", label: "Agent", icon: UserCog },
+    {
+      value: "bulkconsignment",
+      label: "Bulk + Consignments",
+      icon: Layers,
+    },
     { value: "customer", label: "Customer Sales", icon: Users },
     { value: "product", label: "Product Performance", icon: BarChart3 },
     { value: "payment", label: "Payment Methods", icon: CreditCard },
@@ -53,7 +60,10 @@ export default function ReportsPage() {
     { value: "stockcard", label: "Stock Movements", icon: FileText },
   ];
 
-  const visibleTabs = allTabs.filter((t) => can(t.value));
+  // The combined tab is a profit report, so it also needs profit access.
+  const visibleTabs = allTabs.filter(
+    (t) => can(t.value) && (t.value !== "bulkconsignment" || canSeeProfit)
+  );
   const accessKey = visibleTabs.map((t) => t.value).join(",");
 
   const defaultTab = visibleTabs[0]?.value ?? "";
@@ -127,6 +137,11 @@ export default function ReportsPage() {
                 {can("agent") && (
                   <TabsContent value="agent" className="mt-0">
                     <ChannelReports channel="agent" canSeeProfit={canSeeProfit} />
+                  </TabsContent>
+                )}
+                {can("bulkconsignment") && canSeeProfit && (
+                  <TabsContent value="bulkconsignment" className="mt-0">
+                    <ProfitReport channels={["bulk", "consignment"]} />
                   </TabsContent>
                 )}
                 {can("customer") && (

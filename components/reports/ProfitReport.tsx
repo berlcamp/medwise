@@ -34,11 +34,38 @@ import {
   SelectValue,
 } from "../ui/select";
 
+// Labels for the Type column shown when several channels are combined.
+const TX_TYPE_LABEL: Record<string, string> = {
+  bulk: "Bulk",
+  consignment_sale: "Consignment",
+  agent_sale: "Agent",
+};
+
 export const ProfitReport = ({
   channel,
+  channels,
 }: {
   channel?: ReportChannel;
+  // Combine several channels into one report (e.g. bulk + consignment).
+  channels?: ReportChannel[];
 } = {}) => {
+  // Transaction types this report covers. Consignment hand-offs are never
+  // included: they represent goods on loan, not sales, and would double-count
+  // once the goods later sell via a `consignment_sale` transaction.
+  const txTypes = channels?.length
+    ? channels.map((c) => CHANNEL_TX_TYPE[c])
+    : channel
+      ? [CHANNEL_TX_TYPE[channel]]
+      : REPORTABLE_SALE_TYPES;
+  const txTypesKey = txTypes.join(",");
+  const isCombined = (channels?.length ?? 0) > 1;
+  const pdfTitle = isCombined
+    ? "Profit Report - Bulk + Consignments"
+    : "Profit Report";
+  const pdfFileName = isCombined
+    ? "Profit_Report_Bulk_Consignments"
+    : "Profit_Report";
+
   const user = useAppSelector((state) => state.user.user);
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
@@ -112,14 +139,7 @@ export const ProfitReport = ({
       `
       )
       .eq("branch_id", selectedBranchId)
-      // Exclude consignment hand-off transactions: these represent goods
-      // handed to a consignee (goods on loan), not actual sales. Counting
-      // them overstates revenue/profit and double-counts once the goods
-      // later sell via a `consignment_sale` transaction.
-      .in(
-        "transaction_type",
-        channel ? [CHANNEL_TX_TYPE[channel]] : REPORTABLE_SALE_TYPES
-      )
+      .in("transaction_type", txTypes)
       .gte("created_at", `${start} 00:00:00`)
       .lte("created_at", `${end} 23:59:59`)
       .order("created_at", { ascending: true });
@@ -211,10 +231,7 @@ export const ProfitReport = ({
         )
         .in("id", txnIds)
         .eq("branch_id", selectedBranchId)
-        .in(
-          "transaction_type",
-          channel ? [CHANNEL_TX_TYPE[channel]] : REPORTABLE_SALE_TYPES
-        );
+        .in("transaction_type", txTypes);
 
       if (tErr) {
         toast.error("Failed to load data");
@@ -312,8 +329,8 @@ export const ProfitReport = ({
 
     if (basis === "collected") {
       exportReportPdf({
-        title: "Profit Report",
-        fileName: "Profit_Report",
+        title: pdfTitle,
+        fileName: pdfFileName,
         meta,
         summary: summaryStrip,
         columns: [
@@ -354,6 +371,9 @@ export const ProfitReport = ({
         rows.push([
           format(parseISO(t.created_at), "MMM dd, yyyy HH:mm"),
           t.transaction_number,
+          ...(isCombined
+            ? [TX_TYPE_LABEL[t.transaction_type] || t.transaction_type]
+            : []),
           t.customer_name || "-",
           item.product?.name || "-",
           item.quantity,
@@ -368,13 +388,14 @@ export const ProfitReport = ({
     );
 
     exportReportPdf({
-      title: "Profit Report",
-      fileName: "Profit_Report",
+      title: pdfTitle,
+      fileName: pdfFileName,
       meta,
       summary: summaryStrip,
       columns: [
         "Date",
         "Transaction Number",
+        ...(isCombined ? ["Type"] : []),
         "Customer",
         "Product",
         "Qty",
@@ -385,7 +406,9 @@ export const ProfitReport = ({
         "Profit",
         "Profit Margin %",
       ],
-      numericColumns: [4, 5, 6, 7, 8, 9, 10],
+      numericColumns: isCombined
+        ? [5, 6, 7, 8, 9, 10, 11]
+        : [4, 5, 6, 7, 8, 9, 10],
       rows,
     });
   };
@@ -422,7 +445,7 @@ export const ProfitReport = ({
       fetchData();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, selectedBranchId, mode, range, basis, channel]);
+  }, [isAdmin, selectedBranchId, mode, range, basis, txTypesKey]);
 
   // Restrict access to admin only - must be after all hooks
   if (!isAdmin) return <Notfoundpage />;
@@ -675,7 +698,14 @@ export const ProfitReport = ({
               margin. This is cash collected within the period and includes
               payments on invoices from earlier periods, so it can be higher
               than &quot;All Sales&quot; for the same range.
-              {channel && channel !== "bulk" && (
+              {isCombined && (
+                <>
+                  {" "}
+                  Note: consignment sales don&apos;t record payments here, so
+                  only bulk collections appear in this view.
+                </>
+              )}
+              {!channels && channel && channel !== "bulk" && (
                 <>
                   {" "}
                   Note: {channel} sales don&apos;t record payments here, so this
@@ -774,6 +804,9 @@ export const ProfitReport = ({
                     <th className="p-3 text-left font-semibold">
                       Transaction #
                     </th>
+                    {isCombined && (
+                      <th className="p-3 text-left font-semibold">Type</th>
+                    )}
                     <th className="p-3 text-left font-semibold">Customer</th>
                     <th className="p-3 text-left font-semibold">Product</th>
                     <th className="p-3 text-right font-semibold">Qty</th>
@@ -813,6 +846,12 @@ export const ProfitReport = ({
                           <td className="p-3 font-medium">
                             {t.transaction_number}
                           </td>
+                          {isCombined && (
+                            <td className="p-3">
+                              {TX_TYPE_LABEL[t.transaction_type] ||
+                                t.transaction_type}
+                            </td>
+                          )}
                           <td className="p-3">{t.customer_name || "-"}</td>
                           <td className="p-3">{item.product?.name || "-"}</td>
                           <td className="p-3 text-right">{item.quantity}</td>
