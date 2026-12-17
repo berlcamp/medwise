@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { AddModal as ProductModal } from "@/app/(auth)/products/AddModal";
 import { EditStockModal } from "@/app/(auth)/productstocks/EditStockModal";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -13,8 +14,8 @@ import { cn } from "@/lib/utils";
 import { fetchAllRows, formatDbTime } from "@/lib/utils/reportDates";
 import { downloadWorkbook } from "@/lib/utils/reportExcel";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import type { ProductStock } from "@/types";
-import { CircleOff, Coins, PackageX, Pencil, Search, TrendingDown, X } from "lucide-react";
+import type { Product, ProductStock } from "@/types";
+import { CircleOff, Coins, PackageX, Pencil, Search, Tag, TrendingDown, X } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
@@ -90,6 +91,7 @@ export function CostCheckReport() {
   const deferredQuery = useDeferredValue(query);
   const [showAll, setShowAll] = useState(false);
   const [editing, setEditing] = useState<ProductStock | null>(null);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
 
   const load = useCallback(async () => {
     if (!selectedBranchId) return;
@@ -99,7 +101,7 @@ export function CostCheckReport() {
         fetchAllRows(() =>
           supabase
             .from("product_stocks")
-            .select("*, product:product_id(id, name, selling_price, unit)")
+            .select("*, product:product_id(*)")
             .eq("branch_id", selectedBranchId)
             .order("id", { ascending: true })
         ),
@@ -356,7 +358,8 @@ export function CostCheckReport() {
         <CardContent className="p-5">
           <p className="mb-3 text-sm text-gray-500">
             Profit = sales − units × the batch&apos;s purchase cost. Fixing a batch&apos;s cost here also
-            corrects past profit reports. Prices lower than the cost are shown in red.
+            corrects past profit reports. Prices lower than the cost are shown in red. Fixing the list
+            price only changes future sales; past sales keep the price they were sold at.
           </p>
           {loading || !rows ? (
             <div className="space-y-2">
@@ -425,16 +428,30 @@ export function CostCheckReport() {
                           </span>
                         </td>
                         {canEdit && (
-                          <td className="whitespace-nowrap p-3">
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => setEditing(r.stock)}
-                              aria-label={`Fix cost of ${r.product} batch ${r.batch}`}
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                              Fix cost
-                            </Button>
+                          <td className="p-3">
+                            <div className="flex flex-col items-stretch gap-1.5">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setEditing(r.stock)}
+                                aria-label={`Fix cost of ${r.product} batch ${r.batch}`}
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                                Fix cost
+                              </Button>
+                              {/* Only when the list price itself is the problem. */}
+                              {below(r.listPrice, r.cost) && r.stock.product && (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => setEditingProduct(r.stock.product as Product)}
+                                  aria-label={`Fix list price of ${r.product}`}
+                                >
+                                  <Tag className="h-3.5 w-3.5" />
+                                  Fix price
+                                </Button>
+                              )}
+                            </div>
                           </td>
                         )}
                       </tr>
@@ -461,6 +478,27 @@ export function CostCheckReport() {
                   ...prev,
                   stocks: prev.stocks.map((s: any) =>
                     s.id === updated.id ? { ...s, ...updated, product: s.product } : s
+                  ),
+                }
+              : prev
+          )
+        }
+      />
+      <ProductModal
+        isOpen={editingProduct !== null}
+        onClose={() => setEditingProduct(null)}
+        editData={editingProduct}
+        syncList={false}
+        onSaved={(updated) =>
+          // Every batch of the product shares the list price.
+          setRaw((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  stocks: prev.stocks.map((s: any) =>
+                    s.product_id === updated.id
+                      ? { ...s, product: { ...s.product, selling_price: updated.selling_price } }
+                      : s
                   ),
                 }
               : prev

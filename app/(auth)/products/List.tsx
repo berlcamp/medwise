@@ -7,7 +7,7 @@ import { deleteItem } from '@/lib/redux/listSlice'
 import { supabase } from '@/lib/supabase/client'
 import { formatMoney } from '@/lib/utils'
 import { Product, RootState } from '@/types'
-import { Pencil, Trash2 } from 'lucide-react'
+import { AlertTriangle, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import toast from 'react-hot-toast'
 import { useSelector } from 'react-redux'
@@ -68,7 +68,27 @@ export const List = () => {
                   : item.category || '-'}
               </td>
               <td className="app__td text-right">
-                {formatMoney(item.selling_price || 0)}
+                {(() => {
+                  const price = Number(item.selling_price) || 0
+                  const cost = item.highest_cost
+                  const below = price > 0 && cost != null && price < cost
+                  return (
+                    <>
+                      <span className={below ? 'font-semibold text-red-600' : ''}>
+                        {formatMoney(price)}
+                      </span>
+                      {below && (
+                        <span
+                          className="mt-0.5 flex items-center justify-end gap-1 text-xs text-red-600"
+                          title="The selling price is lower than the highest purchase cost of the stock on hand in this branch."
+                        >
+                          <AlertTriangle className="h-3 w-3" aria-hidden />
+                          Below cost {formatMoney(cost)}
+                        </span>
+                      )}
+                    </>
+                  )
+                })()}
               </td>
               <td
                 className={`app__td text-right ${
