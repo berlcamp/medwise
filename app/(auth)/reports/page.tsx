@@ -2,6 +2,7 @@
 "use client";
 import Notfoundpage from "@/components/Notfoundpage";
 import { ChannelReports } from "@/components/reports/ChannelReports";
+import { CostCheckReport } from "@/components/reports/CostCheckReport";
 import { CustomerSalesReport } from "@/components/reports/CustomerSalesReport";
 import { ExpenseReport } from "@/components/reports/ExpenseReport";
 import { ExpiryReport } from "@/components/reports/ExpiryReport";
@@ -29,6 +30,7 @@ import {
   UserCog,
   Receipt,
   Scale,
+  SearchCheck,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -58,11 +60,15 @@ export default function ReportsPage() {
     { value: "inventory", label: "Inventory", icon: Package },
     { value: "expiry", label: "Expiry Report", icon: Calendar },
     { value: "stockcard", label: "Stock Movements", icon: FileText },
+    { value: "costcheck", label: "Cost Check", icon: SearchCheck },
   ];
 
   // The combined tab is a profit report, so it also needs profit access.
-  const visibleTabs = allTabs.filter(
-    (t) => can(t.value) && (t.value !== "bulkconsignment" || canSeeProfit)
+  // Cost Check shows purchase costs and margins, so it follows profit access.
+  const visibleTabs = allTabs.filter((t) =>
+    t.value === "costcheck"
+      ? canSeeProfit
+      : can(t.value) && (t.value !== "bulkconsignment" || canSeeProfit)
   );
   const accessKey = visibleTabs.map((t) => t.value).join(",");
 
@@ -187,6 +193,11 @@ export default function ReportsPage() {
                 {can("stockcard") && (
                   <TabsContent value="stockcard" className="mt-0">
                     <StockCardReport />
+                  </TabsContent>
+                )}
+                {canSeeProfit && (
+                  <TabsContent value="costcheck" className="mt-0">
+                    <CostCheckReport />
                   </TabsContent>
                 )}
               </div>

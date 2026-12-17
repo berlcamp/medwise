@@ -33,6 +33,7 @@ import {
   type PeriodPreset,
 } from "@/lib/utils/reportDates";
 import {
+  AlertTriangle,
   Banknote,
   Boxes,
   PackageMinus,
@@ -147,6 +148,12 @@ export const ProfitReport = ({
   useEffect(() => {
     load();
   }, [load]);
+
+  // Lines whose batch has no purchase cost count as 100% profit.
+  const noCost = useMemo(() => {
+    const lines = (data?.lines ?? []).filter((l) => l.costPrice <= 0 && l.lineTotal > 0);
+    return { count: lines.length, sales: lines.reduce((s, l) => s + l.lineTotal, 0) };
+  }, [data]);
 
   if (!isAdmin) return <Notfoundpage />;
 
@@ -290,6 +297,21 @@ export const ProfitReport = ({
           }}
         />
       </ReportHeader>
+
+      {!loading && noCost.count > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+          <p>
+            <span className="font-semibold">{peso(noCost.sales)}</span> of sales in this period (
+            {noCost.count.toLocaleString()} line{noCost.count === 1 ? "" : "s"}) came from batches with
+            no purchase cost, so the whole amount is counted as profit. Profit shown here is higher
+            than actual until those costs are entered — see the <span className="font-semibold">Cost Check</span> report.
+          </p>
+        </div>
+      )}
 
       {/* KPI TILES */}
       <KpiGrid items={kpis} loading={loading || !data} placeholders={8} />
