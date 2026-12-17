@@ -4,15 +4,17 @@
 
 import { parseDbTime } from "@/lib/utils/dbTime";
 import Notfoundpage from "@/components/Notfoundpage";
-import { StockBatchDetailsModal } from "@/components/StockBatchDetailsModal";
 import { Button } from "@/components/ui/button";
-import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
+import { ChipGroup, SearchBox } from "@/components/reports/ReportKit";
+import { fetchAllRows } from "@/lib/utils/reportDates";
+import Link from "next/link";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { formatMoney } from "@/lib/utils";
 import { format, startOfMonth, startOfWeek, subDays } from "date-fns";
 import {
   AlertTriangle,
+  ArrowRight,
   Calendar,
   TrendingDownIcon,
   DollarSign,
@@ -22,7 +24,7 @@ import {
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { DateRangePicker } from "react-date-range";
 import "react-date-range/dist/styles.css";
 import "react-date-range/dist/theme/default.css";
@@ -53,26 +55,17 @@ type Transaction = {
   branch_id: number;
   transaction_items: TransactionItem[];
 };
-type ProductStock = {
+// A product at or below its reorder point in this branch.
+type LowStockItem = {
   id: number;
-  product: { name: string; category: string };
-  remaining_quantity: number;
+  name: string;
+  category: string;
+  remaining: number;
   reorder_point: number;
 };
-// A stock batch bought for more than the product currently sells for.
-type NegativeMarginStock = {
-  id: number;
-  product_name: string;
-  category: string;
-  batch_no: string | null;
-  remaining_quantity: number;
-  purchase_price: number;
-  selling_price: number;
-  product_id: number;
-  // Sales activity for the product across the branch (all time).
-  transaction_count: number;
-  quantity_sold: number;
-};
+// Same rule as the Stocks page and Cost Check: every stock batch in the
+// branch, used up or not, whose cost is above the product's selling price.
+type BelowCost = { batches: number; products: number; onHand: number };
 
 export default function Page() {
   const [mode, setMode] = useState<"daily" | "weekly" | "monthly" | "custom">(
@@ -84,17 +77,13 @@ export default function Page() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [chartData, setChartData] = useState<any[]>([]);
   const [topProducts, setTopProducts] = useState<any[]>([]);
-  const [lowStock, setLowStock] = useState<ProductStock[]>([]);
+  const [lowStock, setLowStock] = useState<LowStockItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [previousPeriodSales, setPreviousPeriodSales] = useState(0);
   const [inventoryTotalValue, setInventoryTotalValue] = useState(0);
   const [inventoryValueCurrentPrice, setInventoryValueCurrentPrice] =
     useState(0);
-  const [negativeMarginStocks, setNegativeMarginStocks] = useState<
-    NegativeMarginStock[]
-  >([]);
-  // Batch number clicked in the negative-margin table -> batch details modal.
-  const [batchStockId, setBatchStockId] = useState<number | null>(null);
+  const [belowCost, setBelowCost] = useState<BelowCost | null>(null);
 
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
@@ -201,167 +190,71 @@ export default function Page() {
           .slice(0, 5)
       );
 
-      // Low stock products (filtered by branch)
-      const { error, data: products } = await supabase.from("products").select(
-        `
-      *,
-      product_stocks:product_stocks(remaining_quantity, branch_id)
-    `
-      );
-      if (error) {
-        console.error("error loading products:", error);
-      }
-
-      const lowStock = (products || [])
-        .map((p: any) => {
-          // Filter only stocks for the selected branch
-          const branchStocks =
-            p.product_stocks?.filter(
-              (s: any) => s.branch_id === selectedBranchId
-            ) || [];
-
-          // Sum remaining quantities from all product_stocks entries
-          const totalRemaining = branchStocks.reduce(
-            (acc: number, s: any) => acc + (s.remaining_quantity || 0),
-            0
-          );
-
-          return {
-            id: p.id,
-            product: { name: p.name, category: p.category },
-            remaining_quantity: totalRemaining,
-            reorder_point: p.reorder_point || 0,
-          };
-        })
-        // Only include low-stock products: exclude items where total remaining stocks > order level
-        // An item should NOT be considered low stock if totalRemaining > reorder_point
-        .filter((p) => p.remaining_quantity <= p.reorder_point);
-
-      setLowStock(lowStock);
-
-      // Calculate inventory total value (admin only)
-      if (isAdmin) {
-        const { data: stocks, error: stocksError } = await supabase
-          .from("product_stocks")
-          .select("remaining_quantity, purchase_price")
-          .eq("branch_id", selectedBranchId)
-          .gt("remaining_quantity", 0);
-
-        if (!stocksError && stocks) {
-          const totalValue = stocks.reduce(
-            (sum, stock) =>
-              sum +
-              Number(stock.remaining_quantity) *
-                Number(stock.purchase_price || 0),
-            0
-          );
-          setInventoryTotalValue(totalValue);
-        }
-
-        // Calculate inventory value based on current price (selling_price)
-        const { data: stocksWithProducts, error: stocksWithProductsError } =
-          await supabase
+      // Products and this branch's batches. Both pass PostgREST's 1,000-row
+      // page (1,400+ products, 3,000+ batches), so they are fetched in pages.
+      const [products, stocks] = await Promise.all([
+        fetchAllRows<any>(() =>
+          supabase
+            .from("products")
+            .select("id, name, category, reorder_point")
+            .order("id", { ascending: true })
+        ),
+        fetchAllRows<any>(() =>
+          supabase
             .from("product_stocks")
-            .select("remaining_quantity, product:product_id(selling_price)")
-            .eq("branch_id", selectedBranchId)
-            .gt("remaining_quantity", 0);
-
-        if (!stocksWithProductsError && stocksWithProducts) {
-          const totalValueCurrentPrice = stocksWithProducts.reduce(
-            (sum, stock: any) => {
-              const sellingPrice = stock.product?.selling_price || 0;
-              return (
-                sum + Number(stock.remaining_quantity) * Number(sellingPrice)
-              );
-            },
-            0
-          );
-          setInventoryValueCurrentPrice(totalValueCurrentPrice);
-        }
-      }
-
-      // Batches bought for more than the product's current selling price.
-      // Only on-hand stock is listed: a depleted batch can no longer be
-      // repriced or returned, so it isn't actionable here.
-      const { data: marginStocks, error: marginError } = await supabase
-        .from("product_stocks")
-        .select(
-          `id, product_id, batch_no, purchase_price, remaining_quantity,
-           product:product_id(name, category, selling_price)`
-        )
-        .eq("branch_id", selectedBranchId)
-        .gt("remaining_quantity", 0);
-
-      if (marginError) {
-        console.error("error loading negative margin stocks:", marginError);
-      } else {
-        const negative = (marginStocks || [])
-          .map((stock: any) => ({
-            id: stock.id,
-            product_id: stock.product_id,
-            product_name: stock.product?.name || "Unknown Product",
-            category: stock.product?.category || "-",
-            batch_no: stock.batch_no,
-            remaining_quantity: Number(stock.remaining_quantity) || 0,
-            purchase_price: Number(stock.purchase_price) || 0,
-            selling_price: Number(stock.product?.selling_price) || 0,
-            transaction_count: 0,
-            quantity_sold: 0,
-          }))
-          .filter((s) => s.purchase_price > s.selling_price)
-          .sort(
-            (a, b) =>
-              b.purchase_price -
-              b.selling_price -
-              (a.purchase_price - a.selling_price)
-          );
-
-        // How much each of those products has actually sold (branch-wide, all
-        // time). Counted per product rather than per batch: the question this
-        // answers is how exposed we are to the bad price.
-        const productIds = Array.from(
-          new Set(negative.map((s) => s.product_id).filter(Boolean))
-        );
-
-        if (productIds.length > 0) {
-          const { data: soldItems, error: soldError } = await supabase
-            .from("transaction_items")
             .select(
-              `product_id, quantity, transaction_id,
-               transaction:transaction_id!inner(id, branch_id, transaction_type)`
+              "id, product_id, inventory_type, remaining_quantity, purchase_price, product:product_id(selling_price)"
             )
-            .in("product_id", productIds)
-            .eq("transaction.branch_id", selectedBranchId)
-            .in("transaction.transaction_type", REPORTABLE_SALE_TYPES);
+            .eq("branch_id", selectedBranchId)
+            .order("id", { ascending: true })
+        ),
+      ]);
 
-          if (soldError) {
-            console.error("error loading product sales counts:", soldError);
-          } else {
-            // One transaction can hold several batches of the same product, so
-            // count distinct transactions rather than line items.
-            const txIdsByProduct: Record<number, Set<number>> = {};
-            const qtyByProduct: Record<number, number> = {};
+      // Low stock: total on hand at or below the product's reorder point.
+      const remainingByProduct = new Map<number, number>();
+      stocks.forEach((s) =>
+        remainingByProduct.set(
+          s.product_id,
+          (remainingByProduct.get(s.product_id) || 0) +
+            (Number(s.remaining_quantity) || 0)
+        )
+      );
+      setLowStock(
+        products
+          .map((p) => ({
+            id: p.id,
+            name: p.name,
+            category: p.category || "-",
+            remaining: remainingByProduct.get(p.id) || 0,
+            reorder_point: Number(p.reorder_point) || 0,
+          }))
+          .filter((p) => p.remaining <= p.reorder_point)
+      );
 
-            (soldItems || []).forEach((row: any) => {
-              const pid = row.product_id;
-              if (!pid) return;
-              if (!txIdsByProduct[pid]) txIdsByProduct[pid] = new Set();
-              if (row.transaction_id) {
-                txIdsByProduct[pid].add(row.transaction_id);
-              }
-              qtyByProduct[pid] =
-                (qtyByProduct[pid] || 0) + (Number(row.quantity) || 0);
-            });
+      // Inventory value of what is on hand, at cost and at selling price.
+      let atCost = 0;
+      let atPrice = 0;
+      stocks.forEach((s) => {
+        const qty = Number(s.remaining_quantity) || 0;
+        if (qty <= 0) return;
+        atCost += qty * (Number(s.purchase_price) || 0);
+        atPrice += qty * (Number(s.product?.selling_price) || 0);
+      });
+      setInventoryTotalValue(atCost);
+      setInventoryValueCurrentPrice(atPrice);
 
-            negative.forEach((s) => {
-              s.transaction_count = txIdsByProduct[s.product_id]?.size || 0;
-              s.quantity_sold = qtyByProduct[s.product_id] || 0;
-            });
-          }
-        }
-
-        setNegativeMarginStocks(negative);
-      }
+      // Priced below cost.
+      const below = stocks.filter((s) => {
+        if (s.inventory_type !== "stock") return false;
+        const cost = Number(s.purchase_price) || 0;
+        const price = Number(s.product?.selling_price) || 0;
+        return price > 0 && price < cost;
+      });
+      setBelowCost({
+        batches: below.length,
+        products: new Set(below.map((s) => s.product_id)).size,
+        onHand: below.filter((s) => Number(s.remaining_quantity) > 0).length,
+      });
     } catch (error) {
       console.error("Error loading dashboard:", error);
     } finally {
@@ -595,7 +488,10 @@ export default function Page() {
           )}
 
           {/* Low Stock Alert */}
-          <div className="bg-white shadow-lg rounded-xl p-6 border border-gray-100">
+          <a
+            href="#low-stock"
+            className="block bg-white shadow-lg rounded-xl p-6 border border-gray-100 transition-colors hover:border-orange-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-400"
+          >
             <div className="flex justify-between items-start">
               <div>
                 <p className="text-gray-500 text-sm font-medium">
@@ -622,7 +518,45 @@ export default function Page() {
                 />
               </div>
             </div>
-          </div>
+          </a>
+
+          {/* Priced below cost (admin and bulk users) */}
+          {(isAdmin || isBulkUser) && belowCost && (
+            <Link
+              href="/productstocks?issue=below"
+              className="group block bg-white shadow-lg rounded-xl p-6 border border-gray-100 transition-colors hover:border-red-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+            >
+              <div className="flex justify-between items-start">
+                <div>
+                  <p className="text-gray-500 text-sm font-medium">
+                    Batches Priced Below Cost
+                  </p>
+                  <h3
+                    className={`text-base font-bold mt-2 ${belowCost.batches > 0 ? "text-red-600" : "text-gray-900"}`}
+                  >
+                    {belowCost.batches.toLocaleString()}
+                  </h3>
+                  <p className="text-sm text-gray-500 mt-2">
+                    {belowCost.batches > 0
+                      ? `${belowCost.products} ${belowCost.products === 1 ? "product" : "products"} · ${belowCost.onHand} still in stock`
+                      : "Every price covers its cost"}
+                  </p>
+                  <p className="text-sm font-medium text-blue-600 mt-2 inline-flex items-center gap-1 group-hover:underline">
+                    Review in Stocks
+                    <ArrowRight className="w-4 h-4" aria-hidden />
+                  </p>
+                </div>
+                <div
+                  className={`p-3 rounded-lg ${belowCost.batches > 0 ? "bg-red-100" : "bg-green-100"}`}
+                >
+                  <TrendingDownIcon
+                    className={`w-6 h-6 ${belowCost.batches > 0 ? "text-red-600" : "text-green-600"}`}
+                    aria-hidden
+                  />
+                </div>
+              </div>
+            </Link>
+          )}
 
           {/* Products Sold - Hidden for bulk users */}
           {!isBulkUser && (
@@ -649,17 +583,6 @@ export default function Page() {
               <div className="text-xs text-gray-400 mt-1">Average items</div>
             </div>
           )}
-        </div>
-
-        {/* Stock Status - Separate row */}
-        <div className="grid grid-cols-1 md:grid-cols-1 gap-4">
-          <div className="bg-white shadow-sm rounded-lg p-4 border border-gray-100">
-            <div className="text-sm text-gray-500 mb-1">Stock Status</div>
-            <div className="text-lg font-bold text-gray-900">
-              {lowStock.length === 0 ? "Healthy" : "Action Needed"}
-            </div>
-            <div className="text-xs text-gray-400 mt-1">Inventory health</div>
-          </div>
         </div>
 
         {/* Charts Section - Hidden for bulk users */}
@@ -747,210 +670,10 @@ export default function Page() {
           </div>
         )}
 
-        {/* Products Priced Below Cost (admin and bulk users) */}
-        {(isAdmin || isBulkUser) && negativeMarginStocks.length > 0 && (
-          <div className="bg-white shadow-lg rounded-xl border border-gray-100 overflow-hidden">
-            <div className="bg-gradient-to-r from-rose-500 to-red-600 px-6 py-4">
-              <div className="flex items-center">
-                <TrendingDownIcon className="w-6 h-6 text-white mr-3" />
-                <h3 className="font-bold text-lg text-white">
-                  Products Priced Below Cost
-                </h3>
-              </div>
-              <p className="text-rose-50 text-sm mt-1">
-                {negativeMarginStocks.length}{" "}
-                {negativeMarginStocks.length === 1 ? "batch" : "batches"} on
-                hand cost more than the product&apos;s selling price
-              </p>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>
-                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Product
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Batch No.
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Remaining
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Transactions
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Purchase Cost
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Selling Price
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Loss / Unit
-                    </th>
-                    <th className="px-6 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Potential Loss
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {negativeMarginStocks.map((s) => {
-                    const lossPerUnit = s.purchase_price - s.selling_price;
-
-                    return (
-                      <tr
-                        key={s.id}
-                        className="hover:bg-gray-50 transition-colors"
-                      >
-                        <td className="px-6 py-4">
-                          <div className="font-medium text-gray-900">
-                            {s.product_name}
-                          </div>
-                          <div className="text-xs text-gray-500">
-                            {s.category}
-                          </div>
-                        </td>
-                        <td className="px-6 py-4">
-                          {s.batch_no ? (
-                            <button
-                              type="button"
-                              className="text-sm font-medium text-blue-600 hover:text-blue-800 hover:underline"
-                              onClick={() => setBatchStockId(s.id)}
-                            >
-                              {s.batch_no}
-                            </button>
-                          ) : (
-                            <span className="text-sm text-gray-500">-</span>
-                          )}
-                        </td>
-                        <td className="px-6 py-4 text-center text-gray-600">
-                          {s.remaining_quantity}
-                        </td>
-                        <td className="px-6 py-4 text-center">
-                          <div className="font-semibold text-gray-900">
-                            {s.transaction_count}
-                          </div>
-                          <div className="text-xs text-gray-500">
-                            {s.quantity_sold} sold
-                          </div>
-                        </td>
-                        <td className="px-6 py-4 text-right text-gray-900">
-                          {formatMoney(s.purchase_price)}
-                        </td>
-                        <td className="px-6 py-4 text-right text-gray-900">
-                          {formatMoney(s.selling_price)}
-                        </td>
-                        <td className="px-6 py-4 text-right font-semibold text-red-600">
-                          {formatMoney(lossPerUnit)}
-                        </td>
-                        <td className="px-6 py-4 text-right font-bold text-red-600">
-                          {formatMoney(lossPerUnit * s.remaining_quantity)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+        {/* Low Stock Products */}
+        {selectedBranchId && lowStock.length > 0 && (
+          <LowStockPanel items={lowStock} />
         )}
-
-        {/* Low Stock Products Table */}
-        {lowStock.length > 0 && (
-          <div className="bg-white shadow-lg rounded-xl border border-gray-100 overflow-hidden">
-            <div className="bg-gradient-to-r from-orange-500 to-red-500 px-6 py-4">
-              <div className="flex items-center">
-                <AlertTriangle className="w-6 h-6 text-white mr-3" />
-                <h3 className="font-bold text-lg text-white">
-                  Low Stock Alert
-                </h3>
-              </div>
-              <p className="text-orange-50 text-sm mt-1">
-                {lowStock.length}{" "}
-                {lowStock.length === 1 ? "product" : "products"} require
-                restocking
-              </p>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead className="bg-gray-50 border-b border-gray-200">
-                  <tr>
-                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Product
-                    </th>
-                    <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Category
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Remaining
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Reorder Point
-                    </th>
-                    <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider">
-                      Status
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-200">
-                  {lowStock.map((p) => {
-                    const percentage =
-                      (p.remaining_quantity / p.reorder_point) * 100;
-                    const isCritical = percentage < 50;
-
-                    return (
-                      <tr
-                        key={p.id}
-                        className="hover:bg-gray-50 transition-colors"
-                      >
-                        <td className="px-6 py-4">
-                          <div className="font-medium text-gray-900">
-                            {p.product.name}
-                          </div>
-                        </td>
-                        <td className="px-6 py-4">
-                          <span className="text-sm text-gray-600">
-                            {p.product.category}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-center">
-                          <span
-                            className={`font-bold ${isCritical ? "text-red-600" : "text-orange-600"}`}
-                          >
-                            {p.remaining_quantity}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-center">
-                          <span className="text-gray-600">
-                            {p.reorder_point}
-                          </span>
-                        </td>
-                        <td className="px-6 py-4 text-center">
-                          <span
-                            className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
-                              isCritical
-                                ? "bg-red-100 text-red-800"
-                                : "bg-orange-100 text-orange-800"
-                            }`}
-                          >
-                            {isCritical ? "Critical" : "Low"}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* Batch details for a clicked batch number */}
-        <StockBatchDetailsModal
-          isOpen={batchStockId !== null}
-          onClose={() => setBatchStockId(null)}
-          stockId={batchStockId}
-        />
 
         {/* Empty State when no branch selected */}
         {!selectedBranchId && (
@@ -966,5 +689,190 @@ export default function Page() {
         )}
       </div>
     </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Low stock: a compact, filterable list instead of one row per product in a
+// full-width table (a branch can have hundreds of products below reorder).
+// ---------------------------------------------------------------------------
+
+type StockLevel = "out" | "critical" | "low";
+const LEVEL_LABEL: Record<StockLevel, string> = {
+  out: "Out of stock",
+  critical: "Critical",
+  low: "Low",
+};
+const levelOf = (i: LowStockItem): StockLevel =>
+  i.remaining <= 0
+    ? "out"
+    : i.reorder_point > 0 && i.remaining < i.reorder_point * 0.5
+      ? "critical"
+      : "low";
+const PAGE_SIZE = 12;
+
+function LowStockPanel({ items }: { items: LowStockItem[] }) {
+  const [level, setLevel] = useState<"all" | StockLevel>("all");
+  const [search, setSearch] = useState("");
+  const [shown, setShown] = useState(PAGE_SIZE);
+
+  const counts = useMemo(() => {
+    const c: Record<StockLevel, number> = { out: 0, critical: 0, low: 0 };
+    items.forEach((i) => c[levelOf(i)]++);
+    return c;
+  }, [items]);
+
+  // Most urgent first: lowest share of the reorder point, then by name.
+  const list = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const ratio = (i: LowStockItem) =>
+      i.reorder_point > 0 ? i.remaining / i.reorder_point : i.remaining > 0 ? 1 : 0;
+    return items
+      .filter((i) => level === "all" || levelOf(i) === level)
+      .filter(
+        (i) =>
+          !q ||
+          i.name?.toLowerCase().includes(q) ||
+          i.category?.toLowerCase().includes(q)
+      )
+      .sort((a, b) => ratio(a) - ratio(b) || a.name.localeCompare(b.name));
+  }, [items, level, search]);
+
+  const visible = list.slice(0, shown);
+  const rest = list.length - visible.length;
+
+  return (
+    <section
+      id="low-stock"
+      aria-labelledby="low-stock-title"
+      className="scroll-mt-6 bg-white shadow-sm rounded-xl border border-gray-100 p-5 space-y-4"
+    >
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+        <div className="flex items-start gap-3">
+          <div className="p-2 rounded-lg bg-orange-100">
+            <AlertTriangle className="w-5 h-5 text-orange-600" aria-hidden />
+          </div>
+          <div>
+            <h3 id="low-stock-title" className="font-semibold text-gray-900">
+              Low stock
+            </h3>
+            <p className="text-sm text-gray-500">
+              {items.length.toLocaleString()}{" "}
+              {items.length === 1 ? "product is" : "products are"} at or below
+              the reorder point
+            </p>
+          </div>
+        </div>
+        <Link
+          href="/productstocks"
+          className="inline-flex items-center gap-1 text-sm font-medium text-blue-600 hover:underline"
+        >
+          Manage stocks
+          <ArrowRight className="w-4 h-4" aria-hidden />
+        </Link>
+      </div>
+
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <ChipGroup
+          label="Stock level"
+          value={level}
+          onChange={(v) => {
+            setLevel(v);
+            setShown(PAGE_SIZE);
+          }}
+          options={[
+            { value: "all", label: "All", hint: items.length.toLocaleString() },
+            ...(Object.keys(LEVEL_LABEL) as StockLevel[]).map((l) => ({
+              value: l,
+              label: LEVEL_LABEL[l],
+              hint: counts[l].toLocaleString(),
+            })),
+          ]}
+        />
+        <SearchBox
+          id="low-stock-search"
+          value={search}
+          onChange={(v) => {
+            setSearch(v);
+            setShown(PAGE_SIZE);
+          }}
+          placeholder="Search product or category"
+        />
+      </div>
+
+      {visible.length === 0 ? (
+        <p className="py-6 text-center text-sm text-gray-500">
+          No products match.
+        </p>
+      ) : (
+        <ul className="grid grid-cols-1 gap-x-6 md:grid-cols-2 xl:grid-cols-3 divide-y divide-gray-100 md:divide-y-0">
+          {visible.map((i) => {
+            const lvl = levelOf(i);
+            const pct =
+              i.reorder_point > 0
+                ? Math.min(100, Math.max(0, (i.remaining / i.reorder_point) * 100))
+                : 0;
+            const tone =
+              lvl === "low"
+                ? "bg-orange-400"
+                : "bg-red-500";
+            return (
+              <li
+                key={i.id}
+                className="flex items-center gap-3 py-2 md:border-b md:border-gray-100"
+              >
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-gray-900" title={i.name}>
+                    {i.name}
+                  </p>
+                  <p className="truncate text-xs text-gray-500">{i.category}</p>
+                </div>
+                <div className="w-24 shrink-0 text-right">
+                  <p
+                    className={`text-xs font-semibold tabular-nums ${lvl === "low" ? "text-orange-700" : "text-red-700"}`}
+                  >
+                    {lvl === "out"
+                      ? "Out of stock"
+                      : `${i.remaining.toLocaleString()} / ${i.reorder_point.toLocaleString()}`}
+                  </p>
+                  <div
+                    className="mt-1 h-1.5 rounded-full bg-gray-100"
+                    role="img"
+                    aria-label={`${i.remaining} on hand, reorder at ${i.reorder_point}`}
+                  >
+                    <div
+                      className={`h-1.5 rounded-full ${tone}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {(rest > 0 || shown > PAGE_SIZE) && (
+        <div className="flex justify-center gap-2">
+          {rest > 0 && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShown((n) => n + PAGE_SIZE * 3)}
+            >
+              Show {Math.min(rest, PAGE_SIZE * 3)} more
+              <span className="text-gray-400">
+                ({rest.toLocaleString()} left)
+              </span>
+            </Button>
+          )}
+          {shown > PAGE_SIZE && (
+            <Button variant="ghost" size="sm" onClick={() => setShown(PAGE_SIZE)}>
+              Show less
+            </Button>
+          )}
+        </div>
+      )}
+    </section>
   );
 }

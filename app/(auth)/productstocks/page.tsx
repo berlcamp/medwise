@@ -34,6 +34,13 @@ export default function Page() {
   } | null>(null)
   const [issue, setIssue] = useState<'all' | 'missing' | 'below'>('all')
 
+  // Links such as the dashboard's "Review in Stocks" open on a filter:
+  // /productstocks?issue=below or ?issue=missing.
+  useEffect(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get('issue')
+    if (fromUrl === 'below' || fromUrl === 'missing') setIssue(fromUrl)
+  }, [])
+
   const user = useAppSelector((state) => state.user.user)
   const dispatch = useAppDispatch()
 
