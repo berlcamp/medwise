@@ -14,15 +14,7 @@ import { fetchAllRows, formatDbTime } from "@/lib/utils/reportDates";
 import { downloadWorkbook } from "@/lib/utils/reportExcel";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
 import type { ProductStock } from "@/types";
-import {
-  AlertTriangle,
-  CircleOff,
-  Layers,
-  Pencil,
-  Search,
-  TrendingDown,
-  X,
-} from "lucide-react";
+import { CircleOff, Coins, PackageX, Pencil, Search, TrendingDown, X } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import {
@@ -38,79 +30,49 @@ import {
 } from "./ReportKit";
 
 /**
- * Cost check: finds product batches whose purchase cost looks wrong next to
- * the price they sell for. Profit is sales minus quantity × the batch's
- * purchase cost, so a missing or mistyped cost directly inflates (or
- * deflates) every profit figure. Fixing the cost here corrects past reports
- * too, because they read the cost from the batch.
+ * Cost check: product batches whose purchase cost breaks the profit figures.
+ *
+ * Profit is sales minus units × the batch's purchase cost, so:
+ *  - a batch with no cost counts every sale of it as 100% profit;
+ *  - a batch that costs more than the product sells for loses money on every
+ *    sale (or the cost / price was entered wrong).
+ * Fixing the cost here also corrects past profit reports, because they read
+ * the cost from the batch.
  */
 
-type Issue = "missing" | "under10" | "under25" | "differs" | "loss";
+type Issue = "missing" | "below";
+type Filter = "all" | Issue;
 
 const ISSUE_LABEL: Record<Issue, string> = {
   missing: "No cost",
-  under10: "Under 10%",
-  under25: "Under 25%",
-  differs: "Differs from other batches",
-  loss: "Sold at a loss",
+  below: "Price below cost",
 };
 
 const ISSUE_STYLE: Record<Issue, string> = {
   missing: "bg-red-50 text-red-700 ring-red-600/20",
-  under10: "bg-amber-50 text-amber-800 ring-amber-600/20",
-  under25: "bg-yellow-50 text-yellow-800 ring-yellow-600/20",
-  differs: "bg-violet-50 text-violet-700 ring-violet-600/20",
-  loss: "bg-gray-100 text-gray-800 ring-gray-500/30",
+  below: "bg-amber-50 text-amber-800 ring-amber-600/20",
 };
-
-const ISSUE_HELP: Record<Issue, string> = {
-  missing: "No purchase cost saved, so every sale of this batch counts as 100% profit.",
-  under10: "Cost is under 10% of the selling price — often a per-piece cost on a product sold per box.",
-  under25: "Cost is under 25% of the selling price. Check it is correct.",
-  differs: "Cost is less than half, or more than double, what other batches of the same product cost.",
-  loss: "Cost is equal to or higher than the selling price.",
-};
-
-type Filter = "all" | Issue;
 
 interface Row {
   stock: ProductStock;
   product: string;
-  unit: string;
   batch: string;
   received: string;
   cost: number;
-  /** Average price actually sold at; falls back to the product's list price. */
-  price: number;
-  priceSource: "sold" | "list" | "none";
-  costPct: number | null;
-  peerCost: number | null;
+  listPrice: number | null;
+  /** Average price this batch actually sold at; null when not sold yet. */
+  soldPrice: number | null;
   soldQty: number;
   sales: number;
+  /** Money lost on sales below cost: (cost − sold price) × units. */
+  lossAmount: number;
   remaining: number;
-  issues: Issue[];
-  /** "Cost × 12 = ₱750.00" when a pack size explains the gap. */
-  packHint: string | null;
+  issue: Issue;
   search: string;
 }
 
 const PREVIEW = 100;
 const EDIT_ROLES = ["admin", "super admin", "bulk"];
-
-const median = (xs: number[]) => {
-  if (!xs.length) return null;
-  const s = [...xs].sort((a, b) => a - b);
-  const m = Math.floor(s.length / 2);
-  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
-};
-
-/** Pack size from names like "AMLODIPINE 5mg, 100's" or "D5LR 12's". */
-const packSizeOf = (name: string) => {
-  const m = name.match(/(\d+)\s*['’]s\b/i);
-  const n = m ? Number(m[1]) : 0;
-  return n >= 2 ? n : null;
-};
-
 const num = (v: unknown) => Number(v) || 0;
 
 export function CostCheckReport() {
@@ -118,16 +80,16 @@ export function CostCheckReport() {
   const user = useAppSelector((s) => s.user.user);
   const canEdit = EDIT_ROLES.includes(user?.type ?? "");
 
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const [raw, setRaw] = useState<{
+    stocks: any[];
+    sold: Map<number, { qty: number; sales: number }>;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [showAll, setShowAll] = useState(false);
   const [editing, setEditing] = useState<ProductStock | null>(null);
-
-  // Raw data is kept so a fixed cost can be re-evaluated without a reload.
-  const [raw, setRaw] = useState<{ stocks: any[]; sold: Map<number, { qty: number; sales: number }> } | null>(null);
 
   const load = useCallback(async () => {
     if (!selectedBranchId) return;
@@ -172,80 +134,47 @@ export function CostCheckReport() {
     load();
   }, [load]);
 
-  // ---- Evaluate every batch ----
-  useEffect(() => {
-    if (!raw) return;
-    const { stocks, sold } = raw;
-
-    const costsByProduct = new Map<number, { id: number; cost: number }[]>();
-    stocks.forEach((s: any) => {
-      const c = num(s.purchase_price);
-      if (c <= 0) return;
-      const list = costsByProduct.get(s.product_id) ?? [];
-      list.push({ id: s.id, cost: c });
-      costsByProduct.set(s.product_id, list);
-    });
-
+  // ---- Evaluate every batch (re-runs after a cost is fixed) ----
+  const rows = useMemo<Row[] | null>(() => {
+    if (!raw) return null;
     const out: Row[] = [];
-    stocks.forEach((s: any) => {
-      const name: string = (s.product?.name || "-").trim();
-      const cost = num(s.purchase_price);
-      const sale = sold.get(s.id);
-      const listPrice = num(s.product?.selling_price);
-      const price = sale && sale.qty > 0 ? sale.sales / sale.qty : listPrice;
-      const priceSource: Row["priceSource"] = sale && sale.qty > 0 && sale.sales > 0 ? "sold" : listPrice > 0 ? "list" : "none";
-      const costPct = cost > 0 && price > 0 ? cost / price : null;
-      const peerCost = median(
-        (costsByProduct.get(s.product_id) ?? []).filter((p) => p.id !== s.id).map((p) => p.cost)
-      );
-
-      const issues: Issue[] = [];
-      if (cost <= 0) issues.push("missing");
-      else {
-        if (costPct !== null && costPct < 0.1) issues.push("under10");
-        else if (costPct !== null && costPct < 0.25) issues.push("under25");
-        if (peerCost && (cost < peerCost / 2 || cost > peerCost * 2)) issues.push("differs");
-        if (costPct !== null && costPct >= 1) issues.push("loss");
-      }
-      // Batches with nothing sold and nothing left have no effect on reports.
+    raw.stocks.forEach((s: any) => {
+      const sale = raw.sold.get(s.id);
       const remaining = num(s.remaining_quantity);
-      if (!issues.length || (!sale && remaining <= 0)) return;
+      // Batches never sold and with nothing left cannot affect any report.
+      if (!sale && remaining <= 0) return;
 
-      let packHint: string | null = null;
-      const pack = packSizeOf(name);
-      if (pack && cost > 0) {
-        const boxed = cost * pack;
-        const target = peerCost ?? (price > 0 ? price : null);
-        const fits = peerCost
-          ? Math.abs(boxed - peerCost) / peerCost <= 0.15
-          : target !== null && boxed <= target && boxed >= target * 0.3;
-        if (fits && (issues.includes("under10") || issues.includes("under25") || issues.includes("differs"))) {
-          packHint = `× ${pack} = ${peso(boxed)}${peerCost ? ", like other batches" : ""}`;
-        }
-      }
+      const cost = num(s.purchase_price);
+      const list = num(s.product?.selling_price);
+      const listPrice = list > 0 ? list : null;
+      const soldPrice = sale && sale.qty > 0 && sale.sales > 0 ? sale.sales / sale.qty : null;
 
+      let issue: Issue | null = null;
+      if (cost <= 0) issue = "missing";
+      else if ((listPrice !== null && listPrice < cost) || (soldPrice !== null && soldPrice < cost))
+        issue = "below";
+      if (!issue) return;
+
+      const name: string = (s.product?.name || "-").trim();
       out.push({
-        stock: { ...s, product: s.product },
+        stock: s,
         product: name,
-        unit: s.product?.unit || "",
         batch: s.batch_no || "-",
         received: s.transaction_date || s.created_at,
         cost,
-        price,
-        priceSource,
-        costPct,
-        peerCost,
+        listPrice,
+        soldPrice,
         soldQty: sale?.qty ?? 0,
         sales: sale?.sales ?? 0,
+        lossAmount:
+          issue === "below" && soldPrice !== null && soldPrice < cost ? (cost - soldPrice) * (sale?.qty ?? 0) : 0,
         remaining,
-        issues,
-        packHint,
+        issue,
         search: `${name} ${s.batch_no ?? ""}`.toLowerCase(),
       });
     });
-
-    out.sort((a, b) => b.sales - a.sales || b.remaining - a.remaining);
-    setRows(out);
+    // Biggest effect on the reports first.
+    return out.sort((a, b) => b.sales - a.sales || b.lossAmount - a.lossAmount || b.remaining - a.remaining);
   }, [raw]);
 
   // ---- Filtering ----
@@ -254,79 +183,69 @@ export function CostCheckReport() {
     return (rows ?? []).filter((r) => !q || r.search.includes(q));
   }, [rows, deferredQuery]);
 
-  const counts = useMemo(() => {
-    const c = new Map<Filter, number>([["all", searched.length]]);
-    searched.forEach((r) => r.issues.forEach((i) => c.set(i, (c.get(i) || 0) + 1)));
-    return c;
-  }, [searched]);
-
   const visible = useMemo(
-    () => (filter === "all" ? searched : searched.filter((r) => r.issues.includes(filter))),
+    () => (filter === "all" ? searched : searched.filter((r) => r.issue === filter)),
     [searched, filter]
   );
 
-  const filterOptions = (["all", "missing", "under10", "under25", "differs", "loss"] as Filter[]).map((f) => ({
-    value: f,
-    label: f === "all" ? "All flagged" : ISSUE_LABEL[f],
-    hint: (counts.get(f) || 0).toLocaleString(),
-  }));
-
-  // ---- KPIs (whole list, search applied) ----
   const k = useMemo(() => {
-    const sum = (f: (r: Row) => number, pick: (r: Row) => boolean) =>
-      searched.filter(pick).reduce((s, r) => s + f(r), 0);
+    const missing = searched.filter((r) => r.issue === "missing");
+    const below = searched.filter((r) => r.issue === "below");
     return {
-      flagged: searched.length,
-      missingSales: sum((r) => r.sales, (r) => r.issues.includes("missing")),
-      missingCount: counts.get("missing") || 0,
-      missingStock: sum((r) => r.remaining, (r) => r.issues.includes("missing") && r.remaining > 0),
-      lowSales: sum((r) => r.sales, (r) => r.issues.includes("under10") || r.issues.includes("under25")),
-      lowCount: (counts.get("under10") || 0) + (counts.get("under25") || 0),
-      differs: counts.get("differs") || 0,
-      loss: counts.get("loss") || 0,
+      missingCount: missing.length,
+      missingSales: missing.reduce((s, r) => s + r.sales, 0),
+      missingInStock: missing.filter((r) => r.remaining > 0).length,
+      missingUnits: missing.reduce((s, r) => s + r.remaining, 0),
+      belowCount: below.length,
+      lossAmount: below.reduce((s, r) => s + r.lossAmount, 0),
+      lossCount: below.filter((r) => r.lossAmount > 0).length,
     };
-  }, [searched, counts]);
+  }, [searched]);
+
+  const filterOptions = [
+    { value: "all" as Filter, label: "All", hint: searched.length.toLocaleString() },
+    { value: "missing" as Filter, label: "No cost", hint: k.missingCount.toLocaleString() },
+    { value: "below" as Filter, label: "Price below cost", hint: k.belowCount.toLocaleString() },
+  ];
 
   const kpis: Kpi[] = [
     {
       label: "Sales with no cost",
       value: peso(k.missingSales),
-      sub: `${k.missingCount.toLocaleString()} batches · counted as 100% profit`,
+      sub: `${k.missingCount.toLocaleString()} batch${k.missingCount === 1 ? "" : "es"} · counted as 100% profit`,
       help: "Sales of batches with no purchase cost saved. Profit reports count the whole amount as profit until a cost is entered.",
       icon: CircleOff,
       tone: "bg-red-50 text-red-600",
     },
     {
-      label: "Sales at a very low cost",
-      value: peso(k.lowSales),
-      sub: `${k.lowCount.toLocaleString()} batches under 25% of price`,
-      help: "Sales of batches whose cost is under 25% of the price they sell for. Often the cost was entered per piece for a product sold per box.",
-      icon: AlertTriangle,
+      label: "No-cost batches in stock",
+      value: k.missingInStock.toLocaleString(),
+      sub: `${k.missingUnits.toLocaleString()} units still to be sold`,
+      help: "Batches with no cost that still have stock. Their future sales will also count as 100% profit unless the cost is entered.",
+      icon: PackageX,
+      tone: "bg-orange-50 text-orange-600",
+    },
+    {
+      label: "Price below cost",
+      value: k.belowCount.toLocaleString(),
+      sub: "list or sold price lower than cost",
+      help: "Batches whose purchase cost is higher than the product's list price or the average price the batch sold at.",
+      icon: TrendingDown,
       tone: "bg-amber-50 text-amber-600",
     },
     {
-      label: "Differs from other batches",
-      value: k.differs.toLocaleString(),
-      sub: "less than ½ or over 2× the usual cost",
-      help: "Batches whose cost is far from the median cost of the same product's other batches.",
-      icon: Layers,
-      tone: "bg-violet-50 text-violet-600",
-    },
-    {
-      label: "Sold at a loss",
-      value: k.loss.toLocaleString(),
-      sub: "cost at or above selling price",
-      help: "Batches whose purchase cost is equal to or higher than the price they sell for.",
-      icon: TrendingDown,
+      label: "Lost on those sales",
+      value: peso(k.lossAmount),
+      sub: `${k.lossCount.toLocaleString()} batch${k.lossCount === 1 ? "" : "es"} sold below cost`,
+      help: "(Cost − average sold price) × units sold, for batches sold below their cost.",
+      icon: Coins,
       tone: "bg-gray-100 text-gray-700",
     },
   ];
 
   // ---- Downloads ----
-  const pctText = (r: Row) => (r.costPct === null ? "-" : `${(r.costPct * 100).toFixed(1)}%`);
   const money = (n: number | null) =>
     n === null ? "-" : n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const priceText = (r: Row) => (r.priceSource === "none" ? "-" : `${money(r.price)}${r.priceSource === "list" ? " (list)" : ""}`);
   const filterNote = [
     filter !== "all" ? `Filter: ${ISSUE_LABEL[filter]}` : "",
     deferredQuery.trim() ? `Search: "${deferredQuery.trim()}"` : "",
@@ -336,29 +255,26 @@ export function CostCheckReport() {
     exportReportPdf({
       title: "Cost check",
       fileName: "Cost_Check",
-      meta: [
-        "Batches whose purchase cost looks wrong next to their selling price. Selling price = average price sold at (or list price if not sold yet).",
-        ...filterNote,
-      ],
+      meta: ["Batches with no purchase cost, or a selling price below the purchase cost.", ...filterNote],
       summary: [
         { label: "Sales with no cost", value: money(k.missingSales) },
-        { label: "Sales under 25% cost", value: money(k.lowSales) },
-        { label: "Differs from others", value: String(k.differs) },
-        { label: "Sold at a loss", value: String(k.loss) },
+        { label: "No-cost batches in stock", value: String(k.missingInStock) },
+        { label: "Price below cost", value: String(k.belowCount) },
+        { label: "Lost on those sales", value: money(k.lossAmount) },
       ],
-      columns: ["Product", "Batch", "Cost", "Selling price", "Cost %", "Other batches", "Sold", "Sales", "Remaining", "Issues"],
-      numericColumns: [2, 3, 4, 5, 6, 7, 8],
+      columns: ["Product", "Batch", "Received", "Cost", "List price", "Avg sold price", "Sold", "Sales", "Left", "Issue"],
+      numericColumns: [3, 4, 5, 6, 7, 8],
       rows: visible.map((r) => [
         r.product,
         r.batch,
-        money(r.cost),
-        priceText(r),
-        pctText(r),
-        money(r.peerCost),
+        formatDbTime(r.received, "MMM dd, yyyy"),
+        r.cost > 0 ? money(r.cost) : "Not set",
+        money(r.listPrice),
+        money(r.soldPrice),
         r.soldQty.toLocaleString(),
         money(r.sales),
         r.remaining.toLocaleString(),
-        r.issues.map((i) => ISSUE_LABEL[i]).join(", ") + (r.packHint ? `; cost ${r.packHint}` : ""),
+        ISSUE_LABEL[r.issue],
       ]),
     });
 
@@ -367,38 +283,36 @@ export function CostCheckReport() {
       {
         name: "Cost check",
         rows: [
-          ["Product", "Batch", "Received", "Cost", "Selling price", "Price source", "Cost % of price", "Other batches (median cost)", "Units sold", "Sales", "Remaining", "Issues", "Pack-size hint", "Stock ID"],
+          ["Product", "Batch", "Received", "Cost", "List price", "Avg sold price", "Units sold", "Sales", "Lost below cost", "Remaining", "Issue", "Stock ID"],
           ...visible.map((r) => [
             r.product,
             r.batch,
             formatDbTime(r.received, "yyyy-MM-dd"),
             r.cost,
-            r.priceSource === "none" ? "" : r.price,
-            r.priceSource === "sold" ? "Avg sold" : r.priceSource === "list" ? "List price" : "",
-            r.costPct ?? "",
-            r.peerCost ?? "",
+            r.listPrice ?? "",
+            r.soldPrice ?? "",
             r.soldQty,
             r.sales,
+            r.lossAmount,
             r.remaining,
-            r.issues.map((i) => ISSUE_LABEL[i]).join(", "),
-            r.packHint ? `Cost ${r.packHint}` : "",
+            ISSUE_LABEL[r.issue],
             r.stock.id,
           ]),
         ],
-        money: [3, 4, 7, 9],
-        pct: [6],
-        int: [8, 10],
-        widths: [44, 14, 12, 11, 13, 11, 10, 14, 10, 14, 10, 30, 30, 9],
+        money: [3, 4, 5, 7, 8],
+        int: [6, 9],
+        widths: [44, 14, 12, 11, 12, 14, 10, 14, 14, 10, 16, 9],
       },
     ]);
 
   const shown = showAll ? visible : visible.slice(0, PREVIEW);
+  const below = (price: number | null, cost: number) => price !== null && cost > 0 && price < cost;
 
   return (
     <div className="space-y-6">
       <ReportHeader
         title="Cost check"
-        subtitle="Batches whose purchase cost looks wrong next to their selling price. All sales to date for this branch."
+        subtitle="Batches with no purchase cost, or a selling price below the purchase cost. All sales to date for this branch."
         loading={loading}
         canExport={visible.length > 0}
         onRefresh={load}
@@ -441,9 +355,8 @@ export function CostCheckReport() {
       <Card className="py-0">
         <CardContent className="p-5">
           <p className="mb-3 text-sm text-gray-500">
-            Profit = sales − units × the batch&apos;s purchase cost. Fixing a batch&apos;s cost here
-            also corrects past profit reports. <span className="font-medium text-gray-700">Selling price</span> is
-            the average price the batch sold at, or the product&apos;s list price if it has not sold yet.
+            Profit = sales − units × the batch&apos;s purchase cost. Fixing a batch&apos;s cost here also
+            corrects past profit reports. Prices lower than the cost are shown in red.
           </p>
           {loading || !rows ? (
             <div className="space-y-2">
@@ -453,7 +366,7 @@ export function CostCheckReport() {
             </div>
           ) : visible.length === 0 ? (
             <EmptyState
-              text={rows.length === 0 ? "No cost problems found. Every batch has a sensible cost." : "No batches match these filters."}
+              text={rows.length === 0 ? "Every batch has a cost, and no product sells below its cost." : "No batches match these filters."}
               hint={rows.length === 0 ? "" : "Clear the search or pick another filter."}
             />
           ) : (
@@ -464,13 +377,12 @@ export function CostCheckReport() {
                     <tr className="border-b bg-gray-50 text-gray-600">
                       <Th>Product / batch</Th>
                       <Th right>Cost</Th>
-                      <Th right>Selling price</Th>
-                      <Th right>Cost %</Th>
-                      <Th right>Other batches</Th>
+                      <Th right>List price</Th>
+                      <Th right>Avg sold price</Th>
                       <Th right>Sold</Th>
                       <Th right>Sales</Th>
                       <Th right>Left</Th>
-                      <Th>Issues</Th>
+                      <Th>Issue</Th>
                       {canEdit && (
                         <Th>
                           <span className="sr-only">Action</span>
@@ -487,38 +399,30 @@ export function CostCheckReport() {
                             Batch {r.batch} · received {formatDbTime(r.received, "MMM dd, yyyy")}
                           </div>
                         </td>
-                        <td className={cn("p-3 text-right", r.cost <= 0 && "font-semibold text-red-600")}>
+                        <td className={cn("whitespace-nowrap p-3 text-right", r.cost <= 0 && "font-semibold text-red-600")}>
                           {r.cost > 0 ? peso(r.cost) : "Not set"}
                         </td>
-                        <td className="whitespace-nowrap p-3 text-right">
-                          {r.priceSource === "none" ? "—" : peso(r.price)}
-                          {r.priceSource === "list" && <div className="text-xs text-gray-500">list price</div>}
+                        <td className={cn("whitespace-nowrap p-3 text-right", below(r.listPrice, r.cost) && "font-semibold text-red-600")}>
+                          {r.listPrice === null ? "—" : peso(r.listPrice)}
                         </td>
-                        <td className="p-3 text-right">{r.costPct === null ? "—" : `${(r.costPct * 100).toFixed(1)}%`}</td>
-                        <td className="p-3 text-right">{r.peerCost === null ? "—" : peso(r.peerCost)}</td>
-                        <td className="p-3 text-right">{r.soldQty ? r.soldQty.toLocaleString() : "—"}</td>
-                        <td className="p-3 text-right font-medium">{r.sales ? peso(r.sales) : "—"}</td>
-                        <td className="p-3 text-right">{r.remaining ? r.remaining.toLocaleString() : "—"}</td>
-                        <td className="min-w-44 p-3">
-                          <div className="flex flex-wrap gap-1">
-                            {r.issues.map((i) => (
-                              <span
-                                key={i}
-                                title={ISSUE_HELP[i]}
-                                className={cn(
-                                  "inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
-                                  ISSUE_STYLE[i]
-                                )}
-                              >
-                                {ISSUE_LABEL[i]}
-                              </span>
-                            ))}
-                          </div>
-                          {r.packHint && (
-                            <p className="mt-1 text-xs text-violet-700">
-                              Maybe a per-piece cost: {r.packHint}
-                            </p>
+                        <td className={cn("whitespace-nowrap p-3 text-right", below(r.soldPrice, r.cost) && "font-semibold text-red-600")}>
+                          {r.soldPrice === null ? "—" : peso(r.soldPrice)}
+                          {r.lossAmount > 0 && (
+                            <div className="text-xs font-normal text-red-600">−{peso(r.lossAmount)} total</div>
                           )}
+                        </td>
+                        <td className="p-3 text-right">{r.soldQty ? r.soldQty.toLocaleString() : "—"}</td>
+                        <td className="whitespace-nowrap p-3 text-right font-medium">{r.sales ? peso(r.sales) : "—"}</td>
+                        <td className="p-3 text-right">{r.remaining ? r.remaining.toLocaleString() : "—"}</td>
+                        <td className="p-3">
+                          <span
+                            className={cn(
+                              "inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
+                              ISSUE_STYLE[r.issue]
+                            )}
+                          >
+                            {ISSUE_LABEL[r.issue]}
+                          </span>
                         </td>
                         {canEdit && (
                           <td className="whitespace-nowrap p-3">
@@ -550,7 +454,7 @@ export function CostCheckReport() {
         selectedItem={editing}
         syncList={false}
         onUpdated={(updated) =>
-          // Re-evaluate in place: a fixed batch drops off the list (or moves).
+          // Re-evaluate in place: a fixed batch drops off the list.
           setRaw((prev) =>
             prev
               ? {
