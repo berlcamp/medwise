@@ -45,11 +45,6 @@ interface ModalProps {
   isOpen: boolean
   onClose: () => void
   editData?: ItemType | null // Optional prop for editing existing item
-  // The redux list holds whatever the current page listed, so only sync it
-  // when this modal is opened from the products list itself.
-  syncList?: boolean
-  // Called with the saved product after an edit (e.g. from Cost Check).
-  onSaved?: (updated: Product) => void
 }
 const FormSchema = z.object({
   name: z.string().min(1, 'Product name is required'),
@@ -68,13 +63,7 @@ const FormSchema = z.object({
 
 type FormType = z.infer<typeof FormSchema>
 
-export const AddModal = ({
-  isOpen,
-  onClose,
-  editData,
-  syncList = true,
-  onSaved
-}: ModalProps) => {
+export const AddModal = ({ isOpen, onClose, editData }: ModalProps) => {
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Highest purchase cost among the branch's on-hand batches of this product.
   // Selling below it means every remaining unit sells at a loss.
@@ -174,10 +163,7 @@ export const AddModal = ({
           0
         )
 
-        if (syncList) {
-          dispatch(updateList({ ...updatedProduct, stock_qty, total_expired }))
-        }
-        onSaved?.({ ...editData, ...updatedProduct } as Product)
+        dispatch(updateList({ ...updatedProduct, stock_qty, total_expired }))
         toast.success('Successfully updated!')
       } else {
         const { data: inserted, error } = await supabase
@@ -186,7 +172,7 @@ export const AddModal = ({
           .select()
 
         if (error) throw new Error(error.message)
-        if (syncList) dispatch(addItem(inserted[0]))
+        dispatch(addItem(inserted[0]))
         toast.success('Successfully added!')
       }
 

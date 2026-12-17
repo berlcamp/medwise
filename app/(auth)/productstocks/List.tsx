@@ -8,7 +8,7 @@ import { deleteItem } from '@/lib/redux/listSlice'
 import { supabase } from '@/lib/supabase/client'
 import { ProductStock, RootState } from '@/types'
 import { format, isBefore, isValid, parseISO } from 'date-fns'
-import { History, MinusCircle, Pencil, Trash2 } from 'lucide-react'
+import { AlertTriangle, History, MinusCircle, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import toast from 'react-hot-toast'
 import { useSelector } from 'react-redux'
@@ -141,7 +141,40 @@ export const List = () => {
                 <td className="app__td">{item.remaining_quantity}</td>
 
                 <td className="app__td">
-                  {item.purchase_price ? item.purchase_price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}
+                  {(() => {
+                    const cost = Number(item.purchase_price) || 0
+                    const price = Number(item.product?.selling_price) || 0
+                    const money = (n: number) =>
+                      n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    if (cost <= 0) {
+                      return (
+                        <span
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-red-600"
+                          title="No purchase cost: every sale of this batch counts as 100% profit."
+                        >
+                          <AlertTriangle className="h-3 w-3" aria-hidden />
+                          No cost set
+                        </span>
+                      )
+                    }
+                    const below = price > 0 && price < cost
+                    return (
+                      <>
+                        <span className={below ? 'font-semibold text-red-600' : ''}>
+                          {money(cost)}
+                        </span>
+                        {below && (
+                          <div
+                            className="mt-0.5 flex items-center gap-1 text-xs text-red-600"
+                            title="The product's selling price is lower than this batch's purchase cost."
+                          >
+                            <AlertTriangle className="h-3 w-3" aria-hidden />
+                            Sells for {money(price)}
+                          </div>
+                        )}
+                      </>
+                    )
+                  })()}
                 </td>
 
                 <td className="app__td">

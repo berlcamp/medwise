@@ -7,6 +7,9 @@ import { PER_PAGE } from '@/lib/constants'
 import { useAppDispatch, useAppSelector } from '@/lib/redux/hook'
 import { addList } from '@/lib/redux/listSlice'
 import { supabase } from '@/lib/supabase/client'
+import { fetchAllRows } from '@/lib/utils/reportDates'
+import { ChipGroup } from '@/components/reports/ReportKit'
+import { AlertTriangle } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AddStockModal } from './AddStockModal'
 import { Filter } from './Filter'
@@ -23,12 +26,57 @@ export default function Page() {
     category: ''
   })
 
+  // Batches whose cost breaks the profit figures: no purchase cost (sales
+  // count as 100% profit), or a product list price below the batch cost.
+  const [issueIds, setIssueIds] = useState<{
+    missing: number[]
+    below: number[]
+  } | null>(null)
+  const [issue, setIssue] = useState<'all' | 'missing' | 'below'>('all')
+
   const user = useAppSelector((state) => state.user.user)
   const dispatch = useAppDispatch()
 
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
   )
+
+  useEffect(() => {
+    if (!selectedBranchId) return
+    let isMounted = true
+    const loadIssues = async () => {
+      try {
+        const rows = await fetchAllRows(() =>
+          supabase
+            .from('product_stocks')
+            .select('id, purchase_price, product:product_id(selling_price)')
+            .eq('inventory_type', 'stock')
+            .eq('branch_id', selectedBranchId)
+            .order('id', { ascending: true })
+        )
+        const missing: number[] = []
+        const below: number[] = []
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        rows.forEach((s: any) => {
+          const cost = Number(s.purchase_price) || 0
+          const price = Number(s.product?.selling_price) || 0
+          if (cost <= 0) missing.push(s.id)
+          else if (price > 0 && price < cost) below.push(s.id)
+        })
+        if (isMounted) setIssueIds({ missing, below })
+      } catch (err) {
+        console.error('Error checking stock costs:', err)
+      }
+    }
+    loadIssues()
+    return () => {
+      isMounted = false
+    }
+    // Re-checked whenever the list reloads, so a fixed batch drops off.
+  }, [selectedBranchId, page, filter])
+
+  const issueKey =
+    issue === 'all' ? '' : `${issue}:${(issueIds?.[issue] ?? []).join(',')}`
 
   useEffect(() => {
     let isMounted = true
@@ -75,7 +123,8 @@ export default function Page() {
           id,
           name,
           category,
-          unit
+          unit,
+          selling_price
         ),
         supplier:supplier_id(name)
       `,
@@ -87,6 +136,11 @@ export default function Page() {
       // Batch number lives on product_stocks itself, so filter it directly.
       if (filter.batchNo) {
         query = query.ilike('batch_no', `%${filter.batchNo}%`)
+      }
+
+      if (issue !== 'all') {
+        const ids = issueIds?.[issue] ?? []
+        query = query.in('id', ids.length ? ids : [-1])
       }
 
       // Apply product filter only if there are matching IDs
@@ -119,7 +173,10 @@ export default function Page() {
     return () => {
       isMounted = false
     }
-  }, [page, filter, dispatch, selectedBranchId])
+    // issueIds is read through issueKey, which only changes when an issue
+    // filter is on and its set of batches actually changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, filter, dispatch, selectedBranchId, issue, issueKey])
 
   if (user?.type === 'user' || user?.type === 'cashier') return <Notfoundpage />
 
@@ -138,6 +195,35 @@ export default function Page() {
         </div>
       </div>
       <Filter filter={filter} setFilter={setFilter} />
+      {issueIds && (issue !== 'all' || issueIds.missing.length + issueIds.below.length > 0) && (
+        <div
+          role="status"
+          className="mb-4 flex flex-col gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 lg:flex-row lg:items-center"
+        >
+          <AlertTriangle className="hidden h-4 w-4 shrink-0 text-amber-600 lg:block" aria-hidden />
+          <p className="flex-1">
+            <strong>{issueIds.missing.length}</strong> batch
+            {issueIds.missing.length === 1 ? ' has' : 'es have'} no purchase cost
+            (their sales count as 100% profit) and{' '}
+            <strong>{issueIds.below.length}</strong> batch
+            {issueIds.below.length === 1 ? ' costs' : 'es cost'} more than the
+            product&apos;s selling price.
+          </p>
+          <ChipGroup
+            label="Show batches"
+            value={issue}
+            onChange={(v) => {
+              setIssue(v)
+              setPage(1)
+            }}
+            options={[
+              { value: 'all', label: 'All batches' },
+              { value: 'missing', label: 'No cost', hint: String(issueIds.missing.length) },
+              { value: 'below', label: 'Price below cost', hint: String(issueIds.below.length) }
+            ]}
+          />
+        </div>
+      )}
       <div className="app__content">
         <div className="py-2 text-xs  text-gray-500">
           Showing {Math.min((page - 1) * PER_PAGE + 1, totalCount)} to{' '}
