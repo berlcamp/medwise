@@ -32,7 +32,8 @@ import {
   Search,
   X,
 } from "lucide-react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import toast from "react-hot-toast";
 import { CardInfo } from "./CardInfo";
 
 // ---------------------------------------------------------------------------
@@ -66,11 +67,38 @@ export function ReportHeader({
   loading: boolean;
   canExport: boolean;
   onRefresh: () => void;
-  onPdf: () => void;
+  onPdf: () => void | Promise<void>;
   /** Leave out for reports that only export PDF. */
-  onExcel?: () => void;
+  onExcel?: () => void | Promise<void>;
   children?: ReactNode;
 }) {
+  // Which download is being built. Exports run synchronously and block the
+  // page, so the spinner is painted first and the export starts after.
+  const [downloading, setDownloading] = useState<"pdf" | "excel" | null>(null);
+
+  const download = async (kind: "pdf" | "excel", run: () => void | Promise<void>) => {
+    if (downloading) return;
+    setDownloading(kind);
+    try {
+      // Two frames: React commits the spinner, then the browser paints it.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+      const started = Date.now();
+      await run();
+      // Keep the spinner up briefly so a fast export doesn't just flicker.
+      const shown = Date.now() - started;
+      if (shown < 400) await new Promise((resolve) => setTimeout(resolve, 400 - shown));
+    } catch (err) {
+      console.error(err);
+      toast.error("Download failed");
+    } finally {
+      setDownloading(null);
+    }
+  };
+
+  const busy = loading || downloading !== null;
+
   return (
     <Card className="border py-0 shadow-sm">
       <CardContent className="space-y-4 p-5">
@@ -97,21 +125,31 @@ export function ReportHeader({
             <Button
               variant="blue"
               size="sm"
-              onClick={onPdf}
-              disabled={loading || !canExport}
+              onClick={() => download("pdf", onPdf)}
+              disabled={busy || !canExport}
+              aria-busy={downloading === "pdf"}
             >
-              <FileText className="h-4 w-4" />
-              Download PDF
+              {downloading === "pdf" ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+              ) : (
+                <FileText className="h-4 w-4" aria-hidden />
+              )}
+              {downloading === "pdf" ? "Preparing PDF…" : "Download PDF"}
             </Button>
             {onExcel && (
               <Button
                 variant="green"
                 size="sm"
-                onClick={onExcel}
-                disabled={loading || !canExport}
+                onClick={() => download("excel", onExcel)}
+                disabled={busy || !canExport}
+                aria-busy={downloading === "excel"}
               >
-                <FileSpreadsheet className="h-4 w-4" />
-                Download Excel
+                {downloading === "excel" ? (
+                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+                ) : (
+                  <FileSpreadsheet className="h-4 w-4" aria-hidden />
+                )}
+                {downloading === "excel" ? "Preparing Excel…" : "Download Excel"}
               </Button>
             )}
           </div>
