@@ -33,10 +33,10 @@ export function ChannelReports({
           </TabsTrigger>
         )}
         <TabsTrigger value="sales" className="px-4 py-2">
-          Sales
+          Sales invoices
         </TabsTrigger>
         <TabsTrigger value="daily" className="px-4 py-2">
-          Daily
+          Daily summary
         </TabsTrigger>
         {hasPayments && (
           <TabsTrigger value="payments" className="px-4 py-2">

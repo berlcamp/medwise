@@ -4,6 +4,7 @@ import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { format } from "date-fns";
 import { BRAND_NAME, HEAD_FILL } from "@/lib/utils/reportPdf";
+import { buildSheet, PCT_FMT } from "@/lib/utils/reportExcel";
 import {
   marginOf,
   type ProfitDashboardData,
@@ -403,29 +404,11 @@ export function exportProfitPdf({ title, fileName, range, data, showChannels }: 
 // Excel
 // =====================================================================
 
-const MONEY_FMT = "#,##0.00";
-const PCT_FMT = "0.00%";
-
 /** Builds a sheet from rows, formatting the given columns as money/percent. */
-function sheet(
+const sheet = (
   rows: (string | number)[][],
   opts: { money?: number[]; pct?: number[]; widths: number[]; headerRows?: number }
-) {
-  const ws = XLSX.utils.aoa_to_sheet(rows);
-  const start = opts.headerRows ?? 1;
-  for (let r = start; r < rows.length; r++) {
-    opts.money?.forEach((c) => {
-      const cell = ws[XLSX.utils.encode_cell({ r, c })];
-      if (cell && cell.t === "n") cell.z = MONEY_FMT;
-    });
-    opts.pct?.forEach((c) => {
-      const cell = ws[XLSX.utils.encode_cell({ r, c })];
-      if (cell && cell.t === "n") cell.z = PCT_FMT;
-    });
-  }
-  ws["!cols"] = opts.widths.map((wch) => ({ wch }));
-  return ws;
-}
+) => buildSheet({ name: "", rows, ...opts });
 
 const ratio = (profit: number, sales: number) => (sales > 0 ? profit / sales : 0);
 

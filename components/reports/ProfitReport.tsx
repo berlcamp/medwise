@@ -1,7 +1,6 @@
 "use client";
 
 import Notfoundpage from "@/components/Notfoundpage";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -36,13 +35,8 @@ import {
 import {
   Banknote,
   Boxes,
-  FileSpreadsheet,
-  FileText,
-  Loader2,
-  type LucideIcon,
   PackageMinus,
   Receipt,
-  RefreshCw,
   ShoppingCart,
   TrendingDown,
   TrendingUp,
@@ -59,20 +53,23 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { CardInfo } from "./CardInfo";
 import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import {
+  EmptyState,
+  KpiGrid,
+  ReportHeader,
+  ShowMore,
+  Th,
+  pct,
+  peso,
+  type Kpi,
+} from "./ReportKit";
 
 const CHANNEL_TITLE: Record<string, string> = {
   bulk: "Bulk",
   consignment: "Consignment",
   agent: "Agent",
 };
-
-const peso = (n: number) =>
-  `₱${Number(n || 0).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
 
 const compactPeso = (n: number) => {
   const abs = Math.abs(n);
@@ -81,7 +78,6 @@ const compactPeso = (n: number) => {
   return `₱${n.toFixed(0)}`;
 };
 
-const pct = (n: number) => `${n.toFixed(2)}%`;
 const fmtDateTime = (v: string) => formatDbTime(v, "MMM dd, yyyy HH:mm");
 
 // Large tables render a first slice; "Show all" reveals the rest.
@@ -169,15 +165,7 @@ export const ProfitReport = ({
     }
   };
 
-  const kpis: {
-    label: string;
-    value: string;
-    sub?: string;
-    help: string;
-    icon: LucideIcon;
-    tone: string;
-    negative?: boolean;
-  }[] = t
+  const kpis: Kpi[] = t
     ? [
         {
           label: "Total sales",
@@ -279,111 +267,32 @@ export const ProfitReport = ({
   return (
     <div className="space-y-6">
       {/* HEADER + PERIOD */}
-      <Card className="border py-0 shadow-sm">
-        <CardContent className="space-y-4 p-5">
-          <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-            <div>
-              <h2 className="text-lg font-semibold text-gray-900">
-                {reportName} performance
-              </h2>
-              <p className="text-sm text-gray-500">
-                {formatPeriod(range)}
-                {data && ` · ${data.months.length} month${data.months.length === 1 ? "" : "s"}`}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={load}
-                disabled={loading}
-                aria-label="Refresh report"
-              >
-                {loading ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-4 w-4" />
-                )}
-                Refresh
-              </Button>
-              <Button
-                variant="blue"
-                size="sm"
-                onClick={() => doExport("pdf")}
-                disabled={loading || !hasSales}
-              >
-                <FileText className="h-4 w-4" />
-                Download PDF
-              </Button>
-              <Button
-                variant="green"
-                size="sm"
-                onClick={() => doExport("excel")}
-                disabled={loading || !hasSales}
-              >
-                <FileSpreadsheet className="h-4 w-4" />
-                Download Excel
-              </Button>
-            </div>
-          </div>
-          <ReportPeriodPicker
-            preset={preset}
-            range={range}
-            onChange={(p, r) => {
-              setPreset(p);
-              setRange(r);
-            }}
-          />
-        </CardContent>
-      </Card>
+      <ReportHeader
+        title={`${reportName} performance`}
+        subtitle={
+          <>
+            {formatPeriod(range)}
+            {data && ` · ${data.months.length} month${data.months.length === 1 ? "" : "s"}`}
+          </>
+        }
+        loading={loading}
+        canExport={hasSales}
+        onRefresh={load}
+        onPdf={() => doExport("pdf")}
+        onExcel={() => doExport("excel")}
+      >
+        <ReportPeriodPicker
+          preset={preset}
+          range={range}
+          onChange={(p, r) => {
+            setPreset(p);
+            setRange(r);
+          }}
+        />
+      </ReportHeader>
 
       {/* KPI TILES */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
-        {loading || !data
-          ? Array.from({ length: 8 }).map((_, i) => (
-              <Card key={i} className="py-0">
-                <CardContent className="space-y-3 p-5">
-                  <Skeleton className="h-4 w-24" />
-                  <Skeleton className="h-7 w-36" />
-                  <Skeleton className="h-3 w-28" />
-                </CardContent>
-              </Card>
-            ))
-          : kpis.map((k) => {
-              const Icon = k.icon;
-              return (
-                <Card key={k.label} className="py-0 transition-shadow hover:shadow-md">
-                  <CardContent className="p-5">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1">
-                          <p className="text-sm font-medium text-gray-500">{k.label}</p>
-                          <CardInfo label={k.label} text={k.help} />
-                        </div>
-                        <p
-                          className={cn(
-                            "mt-1 truncate text-2xl font-bold tabular-nums text-gray-900",
-                            k.negative && "text-red-600"
-                          )}
-                        >
-                          {k.value}
-                        </p>
-                        {k.sub && (
-                          <p className="mt-0.5 text-xs text-gray-500">
-                            {k.negative && <span className="font-semibold text-red-600">Loss · </span>}
-                            {k.sub}
-                          </p>
-                        )}
-                      </div>
-                      <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-lg", k.tone)}>
-                        <Icon className="h-5 w-5" aria-hidden />
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              );
-            })}
-      </div>
+      <KpiGrid items={kpis} loading={loading || !data} placeholders={8} />
 
       {/* MONTHLY CHART */}
       <Card>
@@ -419,7 +328,7 @@ export const ProfitReport = ({
           {loading || !data ? (
             <Skeleton className="h-80 w-full" />
           ) : !hasSales ? (
-            <EmptyState />
+            <EmptyState text="No sales, collections or expenses in this period." />
           ) : (
             <div className="h-80 w-full" role="img" aria-label="Bar chart of sales, cost of goods, gross profit and expenses by month. The monthly summary table below lists the same figures.">
               <ResponsiveContainer width="100%" height="100%">
@@ -650,32 +559,6 @@ export const ProfitReport = ({
     </div>
   );
 };
-
-const Th = ({ children, right }: { children: React.ReactNode; right?: boolean }) => (
-  <th className={cn("whitespace-nowrap p-3 font-semibold", right ? "text-right" : "text-left")}>
-    {children}
-  </th>
-);
-
-const EmptyState = ({ text = "No sales, collections or expenses in this period." }: { text?: string }) => (
-  <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
-    <ShoppingCart className="h-8 w-8 text-gray-300" aria-hidden />
-    <p className="text-sm text-gray-500">{text}</p>
-    <p className="text-xs text-gray-400">Try a longer period above.</p>
-  </div>
-);
-
-const ShowMore = ({ shown, total, onClick }: { shown: number; total: number; onClick: () => void }) =>
-  shown < total ? (
-    <div className="mt-3 flex items-center justify-between text-sm text-gray-500">
-      <span>
-        Showing {shown.toLocaleString()} of {total.toLocaleString()}. Downloads always include every row.
-      </span>
-      <Button variant="outline" size="sm" onClick={onClick}>
-        Show all
-      </Button>
-    </div>
-  ) : null;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ChartTooltip = ({ active, payload, label }: any) => {

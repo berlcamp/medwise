@@ -8,6 +8,7 @@ import {
   parseISO,
   startOfMonth,
   startOfQuarter,
+  startOfWeek,
   startOfYear,
   subDays,
   subMonths,
@@ -28,6 +29,9 @@ import {
  */
 
 export type PeriodPreset =
+  | "today"
+  | "this_week"
+  | "last_30"
   | "this_month"
   | "last_month"
   | "this_quarter"
@@ -41,6 +45,9 @@ export interface DateRange {
 }
 
 export const PERIOD_PRESETS: { value: PeriodPreset; label: string }[] = [
+  { value: "today", label: "Today" },
+  { value: "this_week", label: "This week" },
+  { value: "last_30", label: "Last 30 days" },
   { value: "this_month", label: "This month" },
   { value: "last_month", label: "Last month" },
   { value: "this_quarter", label: "This quarter" },
@@ -51,6 +58,12 @@ export const PERIOD_PRESETS: { value: PeriodPreset; label: string }[] = [
 
 export function presetRange(preset: PeriodPreset, today = new Date()): DateRange {
   switch (preset) {
+    case "today":
+      return { startDate: today, endDate: today };
+    case "this_week":
+      return { startDate: startOfWeek(today, { weekStartsOn: 1 }), endDate: today };
+    case "last_30":
+      return { startDate: subDays(today, 29), endDate: today };
     case "this_month":
       return { startDate: startOfMonth(today), endDate: today };
     case "last_month": {

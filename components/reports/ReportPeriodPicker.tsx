@@ -1,7 +1,7 @@
 "use client";
 
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { cn } from "@/lib/utils";
+import { chipClass } from "./ReportKit";
 import {
   PERIOD_PRESETS,
   formatPeriod,
@@ -15,6 +15,15 @@ import { DateRange as RangeCalendar } from "react-date-range";
 import "react-date-range/dist/styles.css";
 import "react-date-range/dist/theme/default.css";
 
+/** The presets each report offers by default (period-level reports). */
+export const DEFAULT_PRESETS: PeriodPreset[] = [
+  "this_month",
+  "last_month",
+  "this_quarter",
+  "ytd",
+  "last_12",
+];
+
 /**
  * One-click period selection for reports: preset chips for the common
  * periods, plus a Custom chip that opens a calendar. Replaces the old
@@ -24,22 +33,18 @@ export function ReportPeriodPicker({
   preset,
   range,
   onChange,
+  presets = DEFAULT_PRESETS,
 }: {
   preset: PeriodPreset;
   range: DateRange;
   onChange: (preset: PeriodPreset, range: DateRange) => void;
+  /** Which preset chips to show, in order (Custom is always last). */
+  presets?: PeriodPreset[];
 }) {
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState(range);
 
-  const chip = (active: boolean) =>
-    cn(
-      "inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full border px-4 text-sm font-medium transition-colors",
-      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2",
-      active
-        ? "border-blue-600 bg-blue-600 text-white shadow-sm"
-        : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
-    );
+  const chip = chipClass;
 
   return (
     <div
@@ -47,18 +52,21 @@ export function ReportPeriodPicker({
       aria-label="Report period"
       className="flex flex-wrap items-center gap-2"
     >
-      {PERIOD_PRESETS.filter((p) => p.value !== "custom").map((p) => (
-        <button
-          key={p.value}
-          type="button"
-          role="radio"
-          aria-checked={preset === p.value}
-          className={chip(preset === p.value)}
-          onClick={() => onChange(p.value, presetRange(p.value))}
-        >
-          {p.label}
-        </button>
-      ))}
+      {presets
+        .map((v) => PERIOD_PRESETS.find((p) => p.value === v)!)
+        .filter(Boolean)
+        .map((p) => (
+          <button
+            key={p.value}
+            type="button"
+            role="radio"
+            aria-checked={preset === p.value}
+            className={chip(preset === p.value)}
+            onClick={() => onChange(p.value, presetRange(p.value))}
+          >
+            {p.label}
+          </button>
+        ))}
 
       <Popover
         open={open}
