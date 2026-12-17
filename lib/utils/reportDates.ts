@@ -121,14 +121,42 @@ export const formatPeriod = (range: DateRange) =>
  */
 export async function fetchAllRows<T = any>(build: () => any): Promise<T[]> {
   const PAGE = 1000;
-  const rows: T[] = [];
-  for (let from = 0; ; ) {
+  const PARALLEL = 4;
+  const page = async (from: number): Promise<T[]> => {
     const { data, error } = await build().range(from, from + PAGE - 1);
     if (error) throw error;
-    const page = (data || []) as T[];
-    if (page.length === 0) break;
-    rows.push(...page);
-    from += page.length;
+    return (data || []) as T[];
+  };
+
+  const rows = await page(0);
+
+  // A full first page means the server hands out PAGE rows per request, so
+  // the following pages can be requested side by side.
+  if (rows.length === PAGE) {
+    for (let next = PAGE; ; next += PAGE * PARALLEL) {
+      const batch = await Promise.all(
+        Array.from({ length: PARALLEL }, (_, i) => page(next + i * PAGE))
+      );
+      let done = false;
+      for (const p of batch) {
+        rows.push(...p);
+        if (p.length < PAGE) {
+          done = true;
+          break;
+        }
+      }
+      if (done) return rows;
+    }
+  }
+
+  // A short first page is either the end of the data or a server that caps
+  // responses below PAGE; keep reading where it stopped until a page is empty.
+  if (rows.length === 0) return rows;
+  for (let from = rows.length; ; ) {
+    const p = await page(from);
+    if (p.length === 0) break;
+    rows.push(...p);
+    from += p.length;
   }
   return rows;
 }

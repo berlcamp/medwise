@@ -19,6 +19,8 @@ import {
 } from "@/lib/utils/channelProfit";
 import {
   PROFIT_SERIES,
+  expenseLabel,
+  expenseShare,
   exportProfitExcel,
   exportProfitPdf,
   type ProfitSeriesKey,
@@ -213,10 +215,14 @@ export const ProfitReport = ({
           negative: t.grossProfit < 0,
         },
         {
-          label: "Expenses",
+          label: expenseLabel(data!),
           value: peso(t.expenses),
-          sub: "Branch operating expenses",
-          help: "Operating expenses recorded for this branch in the period (by expense date). Expenses are not tagged by sales channel, so this is the whole-branch figure.",
+          sub: data!.coversAllChannels
+            ? "Branch operating expenses"
+            : `${pct(expenseShare(data!))} of ${peso(t.branchExpenses)} branch expenses`,
+          help: data!.coversAllChannels
+            ? "Operating expenses recorded for this branch in the period (by expense date)."
+            : "Expenses are recorded per branch, not per channel. Each month's branch expenses are shared out by this report's share of that month's branch sales, so the channels add up to the branch total instead of each carrying every expense.",
           icon: Receipt,
           tone: "bg-amber-50 text-amber-600",
         },
@@ -224,7 +230,9 @@ export const ProfitReport = ({
           label: "Net profit",
           value: peso(t.netProfit),
           sub: `${pct(marginOf(t.netProfit, t.sales))} net margin`,
-          help: "Gross profit minus branch expenses.",
+          help: data!.coversAllChannels
+            ? "Gross profit minus branch expenses."
+            : "Gross profit minus this report's allocated share of branch expenses.",
           icon: Banknote,
           tone: t.netProfit >= 0 ? "bg-green-50 text-green-700" : "bg-red-50 text-red-600",
           negative: t.netProfit < 0,
@@ -510,7 +518,7 @@ export const ProfitReport = ({
                         <Th right>Gross profit</Th>
                         <Th right>Margin</Th>
                         <Th right>Collections</Th>
-                        <Th right>Expenses</Th>
+                        <Th right>{expenseLabel(data)}</Th>
                         <Th right>Net profit</Th>
                       </tr>
                     </thead>

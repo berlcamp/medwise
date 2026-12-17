@@ -63,6 +63,22 @@ const niceStep = (max: number, ticks = 5) => {
   return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * mag;
 };
 
+/** Column/tile label for expenses: allocated unless the report is the whole branch. */
+export const expenseLabel = (data: ProfitDashboardData) =>
+  data.coversAllChannels ? "Expenses" : "Expenses (allocated)";
+
+/** Share of branch expenses this report carries, in percent. */
+export const expenseShare = (data: ProfitDashboardData) =>
+  data.totals.branchExpenses > 0
+    ? (data.totals.expenses / data.totals.branchExpenses) * 100
+    : 0;
+
+/** One-line explanation of the allocation, for downloads (no peso glyph). */
+export const allocationNote = (data: ProfitDashboardData) =>
+  data.coversAllChannels
+    ? ""
+    : `Expenses are recorded per branch, so each month's branch expenses are shared by that month's share of branch sales. This report carries ${money(data.totals.expenses)} (${pct(expenseShare(data))}) of ${money(data.totals.branchExpenses)} branch expenses.`;
+
 export function kpiList(data: ProfitDashboardData) {
   const t = data.totals;
   return [
@@ -70,7 +86,13 @@ export function kpiList(data: ProfitDashboardData) {
     { label: "Collections", value: t.collections, sub: "Cash received" },
     { label: "Cost of goods", value: t.cost, sub: "FIFO purchase cost" },
     { label: "Gross profit", value: t.grossProfit, sub: `${pct(marginOf(t.grossProfit, t.sales))} margin` },
-    { label: "Expenses", value: t.expenses, sub: "Branch operating" },
+    {
+      label: expenseLabel(data),
+      value: t.expenses,
+      sub: data.coversAllChannels
+        ? "Branch operating"
+        : `${pct(expenseShare(data))} of ${money(t.branchExpenses)} branch`,
+    },
     { label: "Net profit", value: t.netProfit, sub: `${pct(marginOf(t.netProfit, t.sales))} net margin` },
     {
       label: "Average sale",
@@ -111,6 +133,11 @@ export function exportProfitPdf({ title, fileName, range, data, showChannels }: 
     76,
     { align: "center" }
   );
+  const note = allocationNote(data);
+  if (note) {
+    doc.setFontSize(8);
+    doc.text(note, W / 2, 89, { align: "center", maxWidth: innerW });
+  }
   doc.setTextColor(0);
 
   // ----- KPI tiles (2 rows × 4) -----
@@ -118,7 +145,7 @@ export function exportProfitPdf({ title, fileName, range, data, showChannels }: 
   const gap = 10;
   const tileW = (innerW - gap * 3) / 4;
   const tileH = 50;
-  let y = 92;
+  let y = note ? 100 : 92;
   kpis.forEach((k, i) => {
     const col = i % 4;
     const row = Math.floor(i / 4);
@@ -241,7 +268,7 @@ export function exportProfitPdf({ title, fileName, range, data, showChannels }: 
   autoTable(doc, {
     ...tableBase,
     startY: baseY + 28,
-    head: [["Month", "Txns", "Sales", "Cost of goods", "Gross profit", "Margin", "Collections", "Expenses", "Net profit"]],
+    head: [["Month", "Txns", "Sales", "Cost of goods", "Gross profit", "Margin", "Collections", expenseLabel(data), "Net profit"]],
     body: data.months.map((m) => [
       monthLabel(m.month),
       m.transactions,
@@ -411,6 +438,7 @@ export function exportProfitExcel({ title, fileName, range, data, showChannels }
     [BRAND_NAME],
     [title],
     [`Period: ${formatPeriod(range)}`],
+    ...(data.coversAllChannels ? [] : [[allocationNote(data)]]),
     [`Generated: ${format(new Date(), "MMM dd, yyyy HH:mm")}`],
     [],
     ["Metric", "Value (PHP)", "Note"],
@@ -431,7 +459,7 @@ export function exportProfitExcel({ title, fileName, range, data, showChannels }
 
   // Monthly
   const monthly: (string | number)[][] = [
-    ["Month", "Transactions", "Sales", "Cost of goods", "Gross profit", "Gross margin", "Collections", "Expenses", "Net profit"],
+    ["Month", "Transactions", "Sales", "Cost of goods", "Gross profit", "Gross margin", "Collections", expenseLabel(data), "Net profit"],
     ...data.months.map((m) => [
       monthLabel(m.month),
       m.transactions,

@@ -1,13 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { supabase } from "@/lib/supabase/client";
+import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import {
-  chunk,
+  dayBoundsUtc,
+  dayKey,
   fetchAllRows,
   inLocalRange,
   localMonthKey,
   monthsInRange,
-  paddedBounds,
-  dayKey,
   type DateRange,
 } from "@/lib/utils/reportDates";
 
@@ -21,9 +21,11 @@ import {
  * - Gross profit: Sales − Cost of goods.
  * - Collections: cash actually received in the period (bulk invoice payments
  *   and consignment settlements), including payments on older invoices.
- * - Expenses: branch operating expenses dated in the period. Expenses are not
- *   tagged by channel, so this is the branch-wide figure.
- * - Net profit: Gross profit − Expenses.
+ * - Expenses (allocated): expenses are recorded per branch, not per channel,
+ *   so each month's branch expenses are shared out by that month's share of
+ *   the branch's sales. The channels then add up to the branch total instead
+ *   of each one carrying every expense.
+ * - Net profit: Gross profit − Expenses (allocated).
  */
 
 export const TX_TYPE_LABEL: Record<string, string> = {
@@ -62,7 +64,12 @@ export interface Totals {
   cost: number;
   grossProfit: number;
   collections: number;
+  /** Expenses allocated to this report's channels by sales share. */
   expenses: number;
+  /** All branch expenses in the period, before allocation. */
+  branchExpenses: number;
+  /** Sales of every channel in the branch — the allocation base. */
+  branchSales: number;
   netProfit: number;
   transactions: number;
 }
@@ -86,6 +93,8 @@ export interface ProfitDashboardData {
   channels: ChannelRow[];
   lines: SaleLine[];
   collections: CollectionRow[];
+  /** True when the report covers every sales channel (no allocation needed). */
+  coversAllChannels: boolean;
 }
 
 const emptyTotals = (): Totals => ({
@@ -94,6 +103,8 @@ const emptyTotals = (): Totals => ({
   grossProfit: 0,
   collections: 0,
   expenses: 0,
+  branchExpenses: 0,
+  branchSales: 0,
   netProfit: 0,
   transactions: 0,
 });
@@ -106,50 +117,69 @@ export async function loadProfitDashboard(params: {
   range: DateRange;
 }): Promise<ProfitDashboardData> {
   const { branchId, txTypes, range } = params;
-  const { from, to } = paddedBounds(range);
+  // Exact UTC bounds of the local days (see lib/utils/dbTime.ts); rows are
+  // still kept by local day below, so the month buckets always agree.
+  const { from, to } = dayBoundsUtc(range.startDate, range.endDate);
 
-  // 1. Sales with their items and FIFO cost.
-  const txRows = await fetchAllRows(() =>
-    supabase
-      .from("transactions")
-      .select(
-        `id, transaction_number, transaction_type, customer_name, total_amount, created_at,
-         transaction_items(quantity, price, total, product:product_id(name), stock:product_stock_id(purchase_price))`
-      )
-      .eq("branch_id", branchId)
-      .in("transaction_type", txTypes)
-      .gte("created_at", from)
-      .lte("created_at", to)
-      .order("created_at", { ascending: true })
-      .order("id", { ascending: true })
-  );
-  const transactions = txRows.filter((t: any) => inLocalRange(t.created_at, range));
-
-  // 2. Collections. Bulk/agent invoices are paid through transaction_payments;
-  //    consignments are settled as a whole through consignment_payments.
+  const otherTypes = REPORTABLE_SALE_TYPES.filter((t) => !txTypes.includes(t));
+  const coversAllChannels = otherTypes.length === 0;
   const wantsInvoicePayments = txTypes.some((t) => t !== "consignment_sale");
   const wantsConsignment = txTypes.includes("consignment_sale");
 
-  const [invoicePayments, consignmentPayments, expenses] = await Promise.all([
-    wantsInvoicePayments
-      ? loadInvoicePayments(branchId, txTypes, range, from, to)
-      : Promise.resolve([] as CollectionRow[]),
-    wantsConsignment
-      ? loadConsignmentPayments(branchId, range, from, to)
-      : Promise.resolve([] as CollectionRow[]),
-    // 3. Branch expenses — a plain DATE column, so the exact range is safe.
-    fetchAllRows(() =>
-      supabase
-        .from("expenses")
-        .select("id, expense_date, amount")
-        .eq("branch_id", branchId)
-        .gte("expense_date", dayKey(range.startDate))
-        .lte("expense_date", dayKey(range.endDate))
-        .order("expense_date", { ascending: true })
-        .order("id", { ascending: true })
-    ),
-  ]);
+  // Everything is independent, so it all loads at once.
+  const [txRows, otherSales, invoicePayments, consignmentPayments, expenses] =
+    await Promise.all([
+      // 1. Sales with their items and FIFO cost.
+      fetchAllRows(() =>
+        supabase
+          .from("transactions")
+          .select(
+            `id, transaction_number, transaction_type, customer_name, total_amount, created_at,
+             transaction_items(quantity, price, total, product:product_id(name), stock:product_stock_id(purchase_price))`
+          )
+          .eq("branch_id", branchId)
+          .in("transaction_type", txTypes)
+          .gte("created_at", from)
+          .lte("created_at", to)
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+      ),
+      // 2. The branch's other sales channels — totals only, for allocating
+      //    expenses by sales share.
+      coversAllChannels
+        ? Promise.resolve([] as any[])
+        : fetchAllRows(() =>
+            supabase
+              .from("transactions")
+              .select("id, total_amount, created_at")
+              .eq("branch_id", branchId)
+              .in("transaction_type", otherTypes)
+              .gte("created_at", from)
+              .lte("created_at", to)
+              .order("id", { ascending: true })
+          ),
+      // 3. Collections. Bulk/agent invoices are paid through
+      //    transaction_payments; consignments are settled as a whole through
+      //    consignment_payments.
+      wantsInvoicePayments
+        ? loadInvoicePayments(branchId, txTypes, range, from, to)
+        : Promise.resolve([] as CollectionRow[]),
+      wantsConsignment
+        ? loadConsignmentPayments(branchId, range, from, to)
+        : Promise.resolve([] as CollectionRow[]),
+      // 4. Branch expenses — a plain DATE column, so the day keys are exact.
+      fetchAllRows(() =>
+        supabase
+          .from("expenses")
+          .select("id, expense_date, amount")
+          .eq("branch_id", branchId)
+          .gte("expense_date", dayKey(range.startDate))
+          .lte("expense_date", dayKey(range.endDate))
+          .order("id", { ascending: true })
+      ),
+    ]);
 
+  const transactions = txRows.filter((t: any) => inLocalRange(t.created_at, range));
   const collections = [...invoicePayments, ...consignmentPayments].sort((a, b) =>
     a.date.localeCompare(b.date)
   );
@@ -204,6 +234,7 @@ export async function loadProfitDashboard(params: {
 
     const m = bucket(t.created_at);
     m.sales += sales;
+    m.branchSales += sales;
     m.cost += cost;
     m.transactions += 1;
 
@@ -215,26 +246,45 @@ export async function loadProfitDashboard(params: {
     }
   });
 
+  otherSales
+    .filter((t: any) => inLocalRange(t.created_at, range))
+    .forEach((t: any) => {
+      bucket(t.created_at).branchSales += num(t.total_amount);
+    });
   collections.forEach((c) => {
     bucket(c.date).collections += c.amount;
   });
   expenses.forEach((e: any) => {
-    bucket(e.expense_date).expenses += num(e.amount);
+    bucket(e.expense_date).branchExpenses += num(e.amount);
   });
 
+  // Allocate each month's branch expenses by this report's share of that
+  // month's branch sales. A month with no sales at all has no basis for a
+  // split, so only a report covering every channel carries its expenses.
   const months = Array.from(monthMap.values())
     .sort((a, b) => a.month.localeCompare(b.month))
-    .map((m) => ({
-      ...m,
-      grossProfit: m.sales - m.cost,
-      netProfit: m.sales - m.cost - m.expenses,
-    }));
+    .map((m) => {
+      const share = coversAllChannels
+        ? 1
+        : m.branchSales > 0
+          ? m.sales / m.branchSales
+          : 0;
+      const allocated = m.branchExpenses * share;
+      return {
+        ...m,
+        expenses: allocated,
+        grossProfit: m.sales - m.cost,
+        netProfit: m.sales - m.cost - allocated,
+      };
+    });
 
   const totals = months.reduce((acc, m) => {
     acc.sales += m.sales;
     acc.cost += m.cost;
     acc.collections += m.collections;
     acc.expenses += m.expenses;
+    acc.branchExpenses += m.branchExpenses;
+    acc.branchSales += m.branchSales;
     acc.transactions += m.transactions;
     return acc;
   }, emptyTotals());
@@ -246,9 +296,15 @@ export async function loadProfitDashboard(params: {
     grossProfit: c.sales - c.cost,
   }));
 
-  return { totals, months, channels, lines, collections };
+  return { totals, months, channels, lines, collections, coversAllChannels };
 }
 
+/**
+ * Invoice payments in the period, matched to their sale by the database: the
+ * inner join keeps only payments on this branch's sales of these channels, in
+ * one query instead of fetching every branch's payments and looking their
+ * transactions up in batches.
+ */
 async function loadInvoicePayments(
   branchId: number,
   txTypes: string[],
@@ -256,102 +312,64 @@ async function loadInvoicePayments(
   from: string,
   to: string
 ): Promise<CollectionRow[]> {
-  const payments = (
-    await fetchAllRows(() =>
-      supabase
-        .from("transaction_payments")
-        .select("id, amount, payment_date, payment_method, transaction_id")
-        .gte("payment_date", from)
-        .lte("payment_date", to)
-        .order("payment_date", { ascending: true })
-        .order("id", { ascending: true })
-    )
-  ).filter((p: any) => inLocalRange(p.payment_date, range));
-
-  const ids = Array.from(
-    new Set(payments.map((p: any) => p.transaction_id).filter(Boolean))
+  const payments = await fetchAllRows(() =>
+    supabase
+      .from("transaction_payments")
+      .select(
+        "id, amount, payment_date, payment_method, sale:transaction_id!inner(transaction_number, customer_name, transaction_type, branch_id)"
+      )
+      .eq("sale.branch_id", branchId)
+      .in("sale.transaction_type", txTypes)
+      .gte("payment_date", from)
+      .lte("payment_date", to)
+      .order("payment_date", { ascending: true })
+      .order("id", { ascending: true })
   );
-  const txMap = new Map<number, any>();
-  for (const part of chunk(ids)) {
-    const data = await fetchAllRows(() =>
-      supabase
-        .from("transactions")
-        .select("id, transaction_number, customer_name, transaction_type")
-        .in("id", part)
-        .eq("branch_id", branchId)
-        .in("transaction_type", txTypes)
-        .order("id", { ascending: true })
-    );
-    data.forEach((t: any) => txMap.set(t.id, t));
-  }
 
-  const rows: CollectionRow[] = [];
-  payments.forEach((p: any) => {
-    // Payments of other branches / channels have no match and drop out.
-    const t = txMap.get(p.transaction_id);
-    if (!t) return;
-    rows.push({
+  return payments
+    .filter((p: any) => p.sale && inLocalRange(p.payment_date, range))
+    .map((p: any) => ({
       id: `tp-${p.id}`,
       date: p.payment_date,
-      source: t.transaction_type === "agent_sale" ? "Agent" : "Bulk invoice",
-      reference: t.transaction_number,
-      customer: t.customer_name || "-",
+      source: p.sale.transaction_type === "agent_sale" ? "Agent" : "Bulk invoice",
+      reference: p.sale.transaction_number,
+      customer: p.sale.customer_name || "-",
       method: p.payment_method || "-",
       amount: num(p.amount),
-    });
-  });
-  return rows;
+    }));
 }
 
+/** Consignment settlements in the period, scoped to the branch the same way. */
 async function loadConsignmentPayments(
   branchId: number,
   range: DateRange,
   from: string,
   to: string
 ): Promise<CollectionRow[]> {
-  const payments = (
-    await fetchAllRows(() =>
-      supabase
-        .from("consignment_payments")
-        .select("id, consignment_id, amount, payment_date, payment_method")
-        .gte("payment_date", from)
-        .lte("payment_date", to)
-        .order("payment_date", { ascending: true })
-        .order("id", { ascending: true })
-    )
-  ).filter((p: any) => inLocalRange(p.payment_date, range));
-
-  const ids = Array.from(
-    new Set(payments.map((p: any) => p.consignment_id).filter(Boolean))
+  const payments = await fetchAllRows(() =>
+    supabase
+      .from("consignment_payments")
+      .select(
+        "id, amount, payment_date, payment_method, consignment:consignment_id!inner(consignment_number, customer_name, branch_id)"
+      )
+      .eq("consignment.branch_id", branchId)
+      .gte("payment_date", from)
+      .lte("payment_date", to)
+      .order("payment_date", { ascending: true })
+      .order("id", { ascending: true })
   );
-  const cMap = new Map<number, any>();
-  for (const part of chunk(ids)) {
-    const data = await fetchAllRows(() =>
-      supabase
-        .from("consignments")
-        .select("id, branch_id, consignment_number, customer_name")
-        .in("id", part)
-        .eq("branch_id", branchId)
-        .order("id", { ascending: true })
-    );
-    data.forEach((c: any) => cMap.set(c.id, c));
-  }
 
-  const rows: CollectionRow[] = [];
-  payments.forEach((p: any) => {
-    const c = cMap.get(p.consignment_id);
-    if (!c) return;
-    rows.push({
+  return payments
+    .filter((p: any) => p.consignment && inLocalRange(p.payment_date, range))
+    .map((p: any) => ({
       id: `cp-${p.id}`,
       date: p.payment_date,
-      source: "Consignment",
-      reference: c.consignment_number,
-      customer: c.customer_name || "-",
+      source: "Consignment" as const,
+      reference: p.consignment.consignment_number,
+      customer: p.consignment.customer_name || "-",
       method: p.payment_method || "-",
       amount: num(p.amount),
-    });
-  });
-  return rows;
+    }));
 }
 
 export const marginOf = (profit: number, sales: number) =>
