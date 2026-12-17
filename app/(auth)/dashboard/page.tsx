@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Calendar,
+  CircleDollarSign,
   TrendingDownIcon,
   DollarSign,
   Package,
@@ -65,7 +66,7 @@ type LowStockItem = {
 };
 // Same rule as the Stocks page and Cost Check: every stock batch in the
 // branch, used up or not, whose cost is above the product's selling price.
-type BelowCost = { batches: number; products: number; onHand: number };
+type CostIssue = { batches: number; products: number; onHand: number };
 
 export default function Page() {
   const [mode, setMode] = useState<"daily" | "weekly" | "monthly" | "custom">(
@@ -83,7 +84,8 @@ export default function Page() {
   const [inventoryTotalValue, setInventoryTotalValue] = useState(0);
   const [inventoryValueCurrentPrice, setInventoryValueCurrentPrice] =
     useState(0);
-  const [belowCost, setBelowCost] = useState<BelowCost | null>(null);
+  const [belowCost, setBelowCost] = useState<CostIssue | null>(null);
+  const [noCost, setNoCost] = useState<CostIssue | null>(null);
 
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
@@ -243,18 +245,27 @@ export default function Page() {
       setInventoryTotalValue(atCost);
       setInventoryValueCurrentPrice(atPrice);
 
-      // Priced below cost.
-      const below = stocks.filter((s) => {
-        if (s.inventory_type !== "stock") return false;
-        const cost = Number(s.purchase_price) || 0;
-        const price = Number(s.product?.selling_price) || 0;
-        return price > 0 && price < cost;
+      // Cost problems, same rule as the Stocks page and Cost Check: stock
+      // batches with no purchase cost (their sales count as 100% profit), and
+      // batches that cost more than the product's selling price.
+      const summarize = (rows: any[]): CostIssue => ({
+        batches: rows.length,
+        products: new Set(rows.map((s) => s.product_id)).size,
+        onHand: rows.filter((s) => Number(s.remaining_quantity) > 0).length,
       });
-      setBelowCost({
-        batches: below.length,
-        products: new Set(below.map((s) => s.product_id)).size,
-        onHand: below.filter((s) => Number(s.remaining_quantity) > 0).length,
-      });
+      const stockBatches = stocks.filter((s) => s.inventory_type === "stock");
+      setNoCost(
+        summarize(stockBatches.filter((s) => (Number(s.purchase_price) || 0) <= 0))
+      );
+      setBelowCost(
+        summarize(
+          stockBatches.filter((s) => {
+            const cost = Number(s.purchase_price) || 0;
+            const price = Number(s.product?.selling_price) || 0;
+            return cost > 0 && price > 0 && price < cost;
+          })
+        )
+      );
     } catch (error) {
       console.error("Error loading dashboard:", error);
     } finally {
@@ -569,19 +580,42 @@ export default function Page() {
             </div>
           )}
 
-          {/* Products per Transaction - Hidden for bulk users */}
-          {!isBulkUser && (
-            <div className="bg-white shadow-sm rounded-lg p-4 border border-gray-100">
-              <div className="text-sm text-gray-500 mb-1">
-                Products per Transaction
+          {/* Batches without a purchase cost (admin and bulk users) */}
+          {(isAdmin || isBulkUser) && noCost && (
+            <Link
+              href="/productstocks?issue=missing"
+              className="group block bg-white shadow-lg rounded-xl p-6 border border-gray-100 transition-colors hover:border-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <div className="flex justify-between items-start">
+                <div>
+                  <p className="text-gray-500 text-sm font-medium">
+                    Batches Without Purchase Cost
+                  </p>
+                  <h3
+                    className={`text-base font-bold mt-2 ${noCost.batches > 0 ? "text-amber-700" : "text-gray-900"}`}
+                  >
+                    {noCost.batches.toLocaleString()}
+                  </h3>
+                  <p className="text-sm text-gray-500 mt-2">
+                    {noCost.batches > 0
+                      ? `${noCost.products} ${noCost.products === 1 ? "product" : "products"} · ${noCost.onHand} still in stock`
+                      : "Every batch has a cost"}
+                  </p>
+                  <p className="text-sm font-medium text-blue-600 mt-2 inline-flex items-center gap-1 group-hover:underline">
+                    Review in Stocks
+                    <ArrowRight className="w-4 h-4" aria-hidden />
+                  </p>
+                </div>
+                <div
+                  className={`p-3 rounded-lg ${noCost.batches > 0 ? "bg-amber-100" : "bg-green-100"}`}
+                >
+                  <CircleDollarSign
+                    className={`w-6 h-6 ${noCost.batches > 0 ? "text-amber-600" : "text-green-600"}`}
+                    aria-hidden
+                  />
+                </div>
               </div>
-              <div className="text-lg font-bold text-gray-900">
-                {totalTransactions > 0
-                  ? (totalProductsSold / totalTransactions).toFixed(1)
-                  : "0"}
-              </div>
-              <div className="text-xs text-gray-400 mt-1">Average items</div>
-            </div>
+            </Link>
           )}
         </div>
 
