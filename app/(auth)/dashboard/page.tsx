@@ -2,7 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { parseDbTime } from "@/lib/utils/dbTime";
+import { dayBoundsUtc, parseDbTime } from "@/lib/utils/dbTime";
 import Notfoundpage from "@/components/Notfoundpage";
 import { Button } from "@/components/ui/button";
 import { ChipGroup, SearchBox } from "@/components/reports/ReportKit";
@@ -11,7 +11,13 @@ import Link from "next/link";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { formatMoney } from "@/lib/utils";
-import { format, startOfMonth, startOfWeek, subDays } from "date-fns";
+import {
+  eachDayOfInterval,
+  format,
+  startOfMonth,
+  startOfWeek,
+  subDays,
+} from "date-fns";
 import {
   AlertTriangle,
   ArrowRight,
@@ -166,15 +172,34 @@ export default function Page() {
         ) || 0;
       setPreviousPeriodSales(prevSales);
 
-      // Chart: sales per day
+      // Chart: every day of the current month so far, whatever period is
+      // picked above. Days without sales are plotted as 0. A month can pass
+      // the 1,000-row page, so it is fetched in pages.
+      const monthStart = startOfMonth(today);
+      const { from: monthFrom, to: monthTo } = dayBoundsUtc(monthStart, today);
+      const monthTx = await fetchAllRows<any>(() =>
+        supabase
+          .from("transactions")
+          .select("id, created_at, transaction_items:transaction_items(total)")
+          .eq("branch_id", selectedBranchId)
+          .gte("created_at", monthFrom)
+          .lte("created_at", monthTo)
+          .order("id", { ascending: true })
+      );
       const chartMap: Record<string, number> = {};
-      txData?.forEach((t) => {
+      monthTx.forEach((t) => {
         const day = format(parseDbTime(t.created_at), "yyyy-MM-dd");
-        const total = t.transaction_items.reduce((acc, i) => acc + i.total, 0);
+        const total = (t.transaction_items || []).reduce(
+          (acc: number, i: any) => acc + (Number(i.total) || 0),
+          0
+        );
         chartMap[day] = (chartMap[day] || 0) + total;
       });
       setChartData(
-        Object.entries(chartMap).map(([date, total]) => ({ date, total }))
+        eachDayOfInterval({ start: monthStart, end: today }).map((d) => {
+          const key = format(d, "yyyy-MM-dd");
+          return { date: key, label: format(d, "MMM d"), total: chartMap[key] || 0 };
+        })
       );
 
       // Top selling products
@@ -278,6 +303,7 @@ export default function Page() {
   }, [mode, range, selectedBranchId]);
 
   // Summaries
+  const monthTotal = chartData.reduce((sum, d) => sum + (d.total || 0), 0);
   const totalSales = transactions.reduce(
     (acc, t) => acc + t.transaction_items.reduce((sum, i) => sum + i.total, 0),
     0
@@ -628,19 +654,47 @@ export default function Page() {
                 <h3 className="font-bold text-lg text-gray-900">
                   Sales Performance
                 </h3>
-                <div className="text-sm text-gray-500">Daily trend</div>
+                <div className="text-right">
+                  <div className="text-sm text-gray-500">
+                    {format(new Date(), "MMMM yyyy")} · daily sales
+                  </div>
+                  <div className="text-sm font-semibold text-gray-900 tabular-nums">
+                    {formatMoney(monthTotal)}
+                  </div>
+                </div>
               </div>
-              {chartData.length > 0 ? (
+              {monthTotal > 0 ? (
                 <ResponsiveContainer width="100%" height={300}>
-                  <LineChart data={chartData}>
-                    <CartesianGrid stroke="#f0f0f0" strokeDasharray="3 3" />
+                  <LineChart
+                    data={chartData}
+                    margin={{ top: 8, right: 12, bottom: 0, left: 0 }}
+                  >
+                    <CartesianGrid stroke="#f0f0f0" vertical={false} />
                     <XAxis
-                      dataKey="date"
+                      dataKey="label"
                       tick={{ fontSize: 12 }}
                       stroke="#9ca3af"
+                      tickLine={false}
+                      interval="preserveStartEnd"
+                      minTickGap={16}
                     />
-                    <YAxis tick={{ fontSize: 12 }} stroke="#9ca3af" />
+                    <YAxis
+                      tick={{ fontSize: 12 }}
+                      stroke="#9ca3af"
+                      tickLine={false}
+                      axisLine={false}
+                      width={56}
+                      tickFormatter={(v: number) =>
+                        `₱${Intl.NumberFormat("en", { notation: "compact" }).format(v)}`
+                      }
+                    />
                     <Tooltip
+                      formatter={(v) => [formatMoney(Number(v)), "Sales"]}
+                      labelFormatter={(_, p) =>
+                        p?.[0]?.payload?.date
+                          ? format(new Date(`${p[0].payload.date}T00:00:00`), "EEE, MMM d, yyyy")
+                          : ""
+                      }
                       contentStyle={{
                         backgroundColor: "white",
                         border: "1px solid #e5e7eb",
@@ -649,18 +703,19 @@ export default function Page() {
                       }}
                     />
                     <Line
-                      type="monotone"
+                      type="linear"
                       dataKey="total"
+                      name="Sales"
                       stroke="#3b82f6"
-                      strokeWidth={3}
-                      dot={{ fill: "#3b82f6", r: 4 }}
-                      activeDot={{ r: 6 }}
+                      strokeWidth={2}
+                      dot={{ fill: "#3b82f6", r: 3, strokeWidth: 0 }}
+                      activeDot={{ r: 5, stroke: "#fff", strokeWidth: 2 }}
                     />
                   </LineChart>
                 </ResponsiveContainer>
               ) : (
                 <div className="h-[300px] flex items-center justify-center text-gray-400">
-                  No sales data for selected period
+                  No sales yet this month
                 </div>
               )}
             </div>
