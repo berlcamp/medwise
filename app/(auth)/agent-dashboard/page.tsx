@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { TransactionPaymentModal } from "@/app/(auth)/bulktransactions/TransactionPaymentModal";
 import { TransactionDetailsModal } from "@/app/(auth)/bulktransactions/TransactionDetailsModal";
 import Notfoundpage from "@/components/Notfoundpage";
@@ -486,7 +487,7 @@ export default function AgentDashboardPage() {
                             <div className="text-xs text-gray-500">
                               {item.created_at &&
                                 format(
-                                  new Date(item.created_at),
+                                  parseDbTime(item.created_at),
                                   "MMM dd, yyyy"
                                 )}
                             </div>

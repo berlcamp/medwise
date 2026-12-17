@@ -2,9 +2,9 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { format } from "date-fns";
 
-const BRAND_NAME = "MEDWISE PHARMACEUTICAL PRODUCTS TRADING";
+export const BRAND_NAME = "MEDWISE PHARMACEUTICAL PRODUCTS TRADING";
 // Brand header fill (matches the app's blue accent)
-const HEAD_FILL: [number, number, number] = [37, 99, 235];
+export const HEAD_FILL: [number, number, number] = [37, 99, 235];
 
 export interface ReportPdfSummary {
   label: string;

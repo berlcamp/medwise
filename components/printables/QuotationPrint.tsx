@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client'
 
+import { parseDbTime } from '@/lib/utils/dbTime'
 import { format } from 'date-fns'
 
 export const QuotationPrint = ({ data }: { data: any }) => {
@@ -18,7 +19,7 @@ export const QuotationPrint = ({ data }: { data: any }) => {
   const formatDate = (dateString: string | null | undefined) => {
     if (!dateString) return '-'
     try {
-      return format(new Date(dateString), 'MMM dd, yyyy')
+      return format(parseDbTime(dateString), 'MMM dd, yyyy')
     } catch {
       return dateString
     }

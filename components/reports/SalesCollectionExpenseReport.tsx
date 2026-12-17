@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { dayKeyBoundsUtc, parseDbTime } from "@/lib/utils/dbTime";
+import { chunk, fetchAllResult, fetchAllRows } from "@/lib/utils/reportDates";
 import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
@@ -179,32 +181,43 @@ export const SalesCollectionExpenseReport = () => {
 
     const start = formatLocalDate(range[0].startDate);
     const end = formatLocalDate(range[0].endDate);
+    // Exact UTC bounds for the local days — see lib/utils/dbTime.ts.
+    const { from: utcFrom, to: utcTo } = dayKeyBoundsUtc(start, end);
 
     // 1️⃣ Sales — invoiced amounts, dated by transaction date.
-    const salesPromise = supabase
-      .from("transactions")
-      .select("id, created_at, total_amount, transaction_type")
-      .eq("branch_id", selectedBranchId)
-      .in("transaction_type", REPORTABLE_SALE_TYPES)
-      .gte("created_at", `${start} 00:00:00`)
-      .lte("created_at", `${end} 23:59:59`);
+    const salesPromise = fetchAllResult(() =>
+      supabase
+        .from("transactions")
+        .select("id, created_at, total_amount, transaction_type")
+        .eq("branch_id", selectedBranchId)
+        .in("transaction_type", REPORTABLE_SALE_TYPES)
+        .gte("created_at", utcFrom)
+        .lte("created_at", utcTo)
+        .order("id", { ascending: true })
+    );
 
     // 2️⃣ Collection — payments received, dated by payment date. The payments
     //    table has no branch column, so the parent transactions are loaded
     //    below to scope by branch and exclude consignment hand-offs.
-    const paymentsPromise = supabase
-      .from("transaction_payments")
-      .select("id, amount, payment_date, transaction_id")
-      .gte("payment_date", `${start} 00:00:00`)
-      .lte("payment_date", `${end} 23:59:59`);
+    const paymentsPromise = fetchAllResult(() =>
+      supabase
+        .from("transaction_payments")
+        .select("id, amount, payment_date, transaction_id")
+        .gte("payment_date", utcFrom)
+        .lte("payment_date", utcTo)
+        .order("id", { ascending: true })
+    );
 
     // 3️⃣ Expenses — money paid out, dated by expense date.
-    const expensesPromise = supabase
-      .from("expenses")
-      .select("id, expense_date, amount")
-      .eq("branch_id", selectedBranchId)
-      .gte("expense_date", start)
-      .lte("expense_date", end);
+    const expensesPromise = fetchAllResult(() =>
+      supabase
+        .from("expenses")
+        .select("id, expense_date, amount")
+        .eq("branch_id", selectedBranchId)
+        .gte("expense_date", start)
+        .lte("expense_date", end)
+        .order("id", { ascending: true })
+    );
 
     const [salesRes, paymentsRes, expensesRes] = await Promise.all([
       salesPromise,
@@ -231,21 +244,26 @@ export const SalesCollectionExpenseReport = () => {
     const allowedTxnIds = new Set<number>();
 
     if (txnIds.length > 0) {
-      const { data: txns, error: tErr } = await supabase
-        .from("transactions")
-        .select("id")
-        .in("id", txnIds)
-        .eq("branch_id", selectedBranchId)
-        .in("transaction_type", REPORTABLE_SALE_TYPES);
-
-      if (tErr) {
+      // Looked up in batches: thousands of ids do not fit in one request URL.
+      try {
+        for (const part of chunk(txnIds)) {
+          const txns = await fetchAllRows(() =>
+            supabase
+              .from("transactions")
+              .select("id")
+              .in("id", part)
+              .eq("branch_id", selectedBranchId)
+              .in("transaction_type", REPORTABLE_SALE_TYPES)
+              .order("id", { ascending: true })
+          );
+          txns.forEach((t: any) => allowedTxnIds.add(t.id));
+        }
+      } catch (tErr) {
         console.error(tErr);
         toast.error("Failed to load payment transactions");
         setLoading(false);
         return;
       }
-
-      (txns || []).forEach((t: any) => allowedTxnIds.add(t.id));
     }
 
     // Consignment collections are recorded against the consignment, not
@@ -293,7 +311,7 @@ export const SalesCollectionExpenseReport = () => {
       if (!t.created_at) return;
       const amount = Number(t.total_amount) || 0;
       totalSales += amount;
-      bump(parseISO(t.created_at), "sales", amount);
+      bump(parseDbTime(t.created_at), "sales", amount);
     });
 
     paymentsData.forEach((p: any) => {
@@ -301,14 +319,14 @@ export const SalesCollectionExpenseReport = () => {
       if (!allowedTxnIds.has(p.transaction_id)) return;
       const amount = Number(p.amount) || 0;
       totalCollection += amount;
-      bump(parseISO(p.payment_date), "collection", amount);
+      bump(parseDbTime(p.payment_date), "collection", amount);
     });
 
     consignmentCollections.payments.forEach((p) => {
       if (!p.payment_date) return;
       const amount = Number(p.amount) || 0;
       totalCollection += amount;
-      bump(parseISO(p.payment_date), "collection", amount);
+      bump(parseDbTime(p.payment_date), "collection", amount);
     });
 
     expensesData.forEach((e: any) => {

@@ -1,45 +1,89 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
 import Notfoundpage from "@/components/Notfoundpage";
 import { Button } from "@/components/ui/button";
-import { useAppSelector } from "@/lib/redux/hook";
-import { supabase } from "@/lib/supabase/client";
-import { format, parseISO, subMonths } from "date-fns";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
-  DollarSign,
-  Download,
-  Loader2,
-  RefreshCw,
-  TrendingUp,
-} from "lucide-react";
-import { useEffect, useState } from "react";
-import { DateRangePicker } from "react-date-range";
-import "react-date-range/dist/styles.css";
-import "react-date-range/dist/theme/default.css";
-import toast from "react-hot-toast";
-import { exportReportPdf } from "@/lib/utils/reportPdf";
-import {
-  REPORTABLE_SALE_TYPES,
   CHANNEL_TX_TYPE,
+  REPORTABLE_SALE_TYPES,
   type ReportChannel,
 } from "@/lib/constants";
-import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import { CardInfo } from "./CardInfo";
+import { useAppSelector } from "@/lib/redux/hook";
+import { cn } from "@/lib/utils";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
+  loadProfitDashboard,
+  marginOf,
+  type ProfitDashboardData,
+} from "@/lib/utils/channelProfit";
+import {
+  PROFIT_SERIES,
+  exportProfitExcel,
+  exportProfitPdf,
+  type ProfitSeriesKey,
+} from "@/lib/utils/profitReportExport";
+import {
+  formatDbTime,
+  formatPeriod,
+  monthLabel,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
+import {
+  Banknote,
+  Boxes,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  type LucideIcon,
+  PackageMinus,
+  Receipt,
+  RefreshCw,
+  ShoppingCart,
+  TrendingDown,
+  TrendingUp,
+  Wallet,
+} from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import toast from "react-hot-toast";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { CardInfo } from "./CardInfo";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
 
-// Labels for the Type column shown when several channels are combined.
-const TX_TYPE_LABEL: Record<string, string> = {
+const CHANNEL_TITLE: Record<string, string> = {
   bulk: "Bulk",
-  consignment_sale: "Consignment",
-  agent_sale: "Agent",
+  consignment: "Consignment",
+  agent: "Agent",
 };
+
+const peso = (n: number) =>
+  `₱${Number(n || 0).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+const compactPeso = (n: number) => {
+  const abs = Math.abs(n);
+  if (abs >= 1_000_000) return `₱${(n / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `₱${(n / 1_000).toFixed(0)}K`;
+  return `₱${n.toFixed(0)}`;
+};
+
+const pct = (n: number) => `${n.toFixed(2)}%`;
+const fmtDateTime = (v: string) => formatDbTime(v, "MMM dd, yyyy HH:mm");
+
+// Large tables render a first slice; "Show all" reveals the rest.
+const DETAIL_PREVIEW = 200;
 
 export const ProfitReport = ({
   channel,
@@ -49,857 +93,605 @@ export const ProfitReport = ({
   // Combine several channels into one report (e.g. bulk + consignment).
   channels?: ReportChannel[];
 } = {}) => {
-  // Transaction types this report covers. Consignment hand-offs are never
-  // included: they represent goods on loan, not sales, and would double-count
-  // once the goods later sell via a `consignment_sale` transaction.
-  const txTypes = channels?.length
-    ? channels.map((c) => CHANNEL_TX_TYPE[c])
-    : channel
-      ? [CHANNEL_TX_TYPE[channel]]
-      : REPORTABLE_SALE_TYPES;
-  const txTypesKey = txTypes.join(",");
+  // Consignment hand-offs are never included: they are goods on loan, not
+  // sales, and would double-count once the goods sell as `consignment_sale`.
+  const txTypes = useMemo(
+    () =>
+      channels?.length
+        ? channels.map((c) => CHANNEL_TX_TYPE[c])
+        : channel
+          ? [CHANNEL_TX_TYPE[channel]]
+          : REPORTABLE_SALE_TYPES,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [channel, channels?.join(",")]
+  );
   const isCombined = (channels?.length ?? 0) > 1;
-  const pdfTitle = isCombined
-    ? "Profit Report - Bulk + Consignments"
-    : "Profit Report";
-  const pdfFileName = isCombined
-    ? "Profit_Report_Bulk_Consignments"
-    : "Profit_Report";
+  const reportName = isCombined
+    ? channels!.map((c) => CHANNEL_TITLE[c]).join(" + ")
+    : channel
+      ? CHANNEL_TITLE[channel]
+      : "All channels";
+  const title = `Profit Report - ${reportName}`;
+  const fileName = `Profit_Report_${reportName.replace(/[^A-Za-z]+/g, "_")}`;
 
   const user = useAppSelector((state) => state.user.user);
-  const selectedBranchId = useAppSelector(
-    (state) => state.branch.selectedBranchId
-  );
+  const selectedBranchId = useAppSelector((state) => state.branch.selectedBranchId);
   const isAdmin = user?.type === "admin" || user?.type === "super admin";
 
-  // All hooks must be called before any conditional returns
-
-  const today = new Date();
-  const [range, setRange] = useState([
-    {
-      startDate: subMonths(today, 1),
-      endDate: today,
-      key: "selection",
-    },
-  ]);
-  const [mode, setMode] = useState("monthly"); // daily / weekly / monthly / custom
-  const [basis, setBasis] = useState("all"); // all (sales) | collected (payments received)
-
-  const [reportData, setReportData] = useState<any[]>([]);
-  const [collectedRows, setCollectedRows] = useState<any[]>([]);
+  const [preset, setPreset] = useState<PeriodPreset>("ytd");
+  const [range, setRange] = useState<DateRange>(() => presetRange("ytd"));
+  const [data, setData] = useState<ProfitDashboardData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [summary, setSummary] = useState({
-    totalRevenue: 0,
-    totalCost: 0,
-    totalProfit: 0,
-    profitMargin: 0,
-  });
+  const [hidden, setHidden] = useState<Set<ProfitSeriesKey>>(new Set());
+  const [showAllLines, setShowAllLines] = useState(false);
+  const [showAllCollections, setShowAllCollections] = useState(false);
 
-  // Which dataset drives the table/summary for the active basis.
-  const hasData =
-    basis === "collected" ? collectedRows.length > 0 : reportData.length > 0;
-
-  const fetchData = async () => {
-    if (!isAdmin) return;
-    if (!selectedBranchId) {
-      toast.error("Please select a branch");
-      return;
-    }
-
+  const load = useCallback(async () => {
+    if (!isAdmin || !selectedBranchId) return;
     setLoading(true);
-
-    // Format dates in local timezone to avoid UTC conversion issues
-    const formatLocalDate = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
-
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
-
-    // "Collected (payments received)" view is a different query shape.
-    if (basis === "collected") {
-      await fetchCollected(start, end);
-      return;
-    }
-
-    // === "All sales" (accrual) view: recognize revenue/profit at sale time ===
-    const { data: transactions, error } = await supabase
-      .from("transactions")
-      .select(
-        `
-        *,
-        transaction_items:transaction_items(
-          *,
-          product:product_id(name),
-          stock:product_stock_id(purchase_price)
-        )
-      `
-      )
-      .eq("branch_id", selectedBranchId)
-      .in("transaction_type", txTypes)
-      .gte("created_at", `${start} 00:00:00`)
-      .lte("created_at", `${end} 23:59:59`)
-      .order("created_at", { ascending: true });
-
-    if (error) {
-      toast.error("Failed to load data");
-      console.error(error);
+    try {
+      const result = await loadProfitDashboard({
+        branchId: selectedBranchId,
+        txTypes,
+        range,
+      });
+      setData(result);
+      setShowAllLines(false);
+      setShowAllCollections(false);
+    } catch (err) {
+      console.error(err);
+      toast.error("Failed to load report");
+    } finally {
       setLoading(false);
-      return;
     }
-
-    const transactionsData = transactions || [];
-    setCollectedRows([]);
-    setReportData(transactionsData);
-
-    // Calculate summary
-    let totalRevenue = 0;
-    let totalCost = 0;
-
-    transactionsData.forEach((t: any) => {
-      t.transaction_items.forEach((item: any) => {
-        const revenue = Number(item.total) || 0;
-        const costPrice = Number(item.stock?.purchase_price || 0);
-        const cost = costPrice * (item.quantity || 0);
-
-        totalRevenue += revenue;
-        totalCost += cost;
-      });
-    });
-
-    const totalProfit = totalRevenue - totalCost;
-    const profitMargin =
-      totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
-
-    setSummary({
-      totalRevenue,
-      totalCost,
-      totalProfit,
-      profitMargin,
-    });
-
-    setLoading(false);
-  };
-
-  // "Collected (payments received)" view: sum the actual payments recorded
-  // through the managed-payments modal, dated by payment_date. Cost/profit are
-  // allocated to each payment in proportion to its transaction's margin, so a
-  // partial (term) payment recognizes a proportional slice of cost and profit.
-  const fetchCollected = async (start: string, end: string) => {
-    // 1️⃣ Payments actually received within the date range.
-    const { data: payments, error: pErr } = await supabase
-      .from("transaction_payments")
-      .select("id, amount, payment_date, payment_method, transaction_id")
-      .gte("payment_date", `${start} 00:00:00`)
-      .lte("payment_date", `${end} 23:59:59`)
-      .order("payment_date", { ascending: true });
-
-    if (pErr) {
-      toast.error("Failed to load payments");
-      console.error(pErr);
-      setLoading(false);
-      return;
-    }
-
-    const paymentsData = payments || [];
-    const txnIds = Array.from(
-      new Set(paymentsData.map((p: any) => p.transaction_id).filter(Boolean))
-    );
-
-    // 2️⃣ Load the parent transactions (branch-scoped, excluding consignment
-    //    hand-offs) so each payment can be attached to its transaction's margin.
-    const txnMap = new Map<number, any>();
-    if (txnIds.length > 0) {
-      const { data: txns, error: tErr } = await supabase
-        .from("transactions")
-        .select(
-          `
-          id,
-          transaction_number,
-          customer_name,
-          created_at,
-          transaction_type,
-          transaction_items:transaction_items(
-            quantity,
-            total,
-            stock:product_stock_id(purchase_price)
-          )
-        `
-        )
-        .in("id", txnIds)
-        .eq("branch_id", selectedBranchId)
-        .in("transaction_type", txTypes);
-
-      if (tErr) {
-        toast.error("Failed to load data");
-        console.error(tErr);
-        setLoading(false);
-        return;
-      }
-
-      (txns || []).forEach((t: any) => {
-        const revenue = t.transaction_items.reduce(
-          (s: number, i: any) => s + (Number(i.total) || 0),
-          0
-        );
-        const cost = t.transaction_items.reduce(
-          (s: number, i: any) =>
-            s + Number(i.stock?.purchase_price || 0) * (i.quantity || 0),
-          0
-        );
-        txnMap.set(t.id, {
-          transaction_number: t.transaction_number,
-          customer_name: t.customer_name,
-          transaction_date: t.created_at,
-          marginRatio: revenue > 0 ? cost / revenue : 0,
-        });
-      });
-    }
-
-    // 3️⃣ Build one row per payment, allocating cost proportionally.
-    const rows: any[] = [];
-    let totalRevenue = 0;
-    let totalCost = 0;
-
-    paymentsData.forEach((p: any) => {
-      const t = txnMap.get(p.transaction_id);
-      // Skip payments whose transaction is in another branch or is a
-      // consignment hand-off (filtered out above).
-      if (!t) return;
-
-      const amount = Number(p.amount) || 0;
-      const cost = amount * t.marginRatio;
-      const profit = amount - cost;
-
-      totalRevenue += amount;
-      totalCost += cost;
-
-      rows.push({
-        id: p.id,
-        payment_date: p.payment_date,
-        transaction_date: t.transaction_date,
-        transaction_number: t.transaction_number,
-        customer_name: t.customer_name,
-        payment_method: p.payment_method,
-        amount,
-        cost,
-        profit,
-        margin: amount > 0 ? (profit / amount) * 100 : 0,
-      });
-    });
-
-    const totalProfit = totalRevenue - totalCost;
-    const profitMargin =
-      totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
-
-    setReportData([]);
-    setCollectedRows(rows);
-    setSummary({ totalRevenue, totalCost, totalProfit, profitMargin });
-    setLoading(false);
-  };
-
-  const exportPdf = () => {
-    const money = (n: any) =>
-      Number(n || 0).toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      });
-
-    const meta = [
-      `Period: ${format(range[0].startDate, "MMM dd, yyyy")} - ${format(
-        range[0].endDate,
-        "MMM dd, yyyy"
-      )}`,
-      `Basis: ${basis === "collected" ? "Collected (payments received)" : "All sales"}`,
-    ];
-    if (basis === "collected") {
-      meta.push(
-        'Note: Cash collected within the period, including payments on invoices from earlier periods, so it can exceed "All sales" for the same range.'
-      );
-    }
-    const summaryStrip = [
-      { label: "Revenue", value: money(summary.totalRevenue) },
-      { label: "Cost", value: money(summary.totalCost) },
-      { label: "Profit", value: money(summary.totalProfit) },
-      { label: "Margin", value: `${summary.profitMargin.toFixed(2)}%` },
-    ];
-
-    if (basis === "collected") {
-      exportReportPdf({
-        title: pdfTitle,
-        fileName: pdfFileName,
-        meta,
-        summary: summaryStrip,
-        columns: [
-          "Payment Date",
-          "Transaction Number",
-          "Transaction Date",
-          "Customer",
-          "Payment Method",
-          "Amount Collected",
-          "Est. Cost",
-          "Est. Profit",
-          "Margin %",
-        ],
-        numericColumns: [5, 6, 7, 8],
-        rows: collectedRows.map((r) => [
-          format(parseISO(r.payment_date), "MMM dd, yyyy HH:mm"),
-          r.transaction_number,
-          r.transaction_date
-            ? format(parseISO(r.transaction_date), "MMM dd, yyyy")
-            : "-",
-          r.customer_name || "-",
-          r.payment_method,
-          money(r.amount),
-          money(r.cost),
-          money(r.profit),
-          r.amount > 0 ? ((r.profit / r.amount) * 100).toFixed(2) : "0",
-        ]),
-      });
-      return;
-    }
-
-    const rows: (string | number)[][] = [];
-    reportData.forEach((t) =>
-      t.transaction_items.forEach((item: any) => {
-        const costPrice = Number(item.stock?.purchase_price || 0);
-        const cost = costPrice * (item.quantity || 0);
-        const profit = Number(item.total) - cost;
-        rows.push([
-          format(parseISO(t.created_at), "MMM dd, yyyy HH:mm"),
-          t.transaction_number,
-          ...(isCombined
-            ? [TX_TYPE_LABEL[t.transaction_type] || t.transaction_type]
-            : []),
-          t.customer_name || "-",
-          item.product?.name || "-",
-          item.quantity,
-          money(item.price),
-          money(item.total),
-          money(costPrice),
-          money(cost),
-          money(profit),
-          item.total > 0 ? ((profit / item.total) * 100).toFixed(2) : "0",
-        ]);
-      })
-    );
-
-    exportReportPdf({
-      title: pdfTitle,
-      fileName: pdfFileName,
-      meta,
-      summary: summaryStrip,
-      columns: [
-        "Date",
-        "Transaction Number",
-        ...(isCombined ? ["Type"] : []),
-        "Customer",
-        "Product",
-        "Qty",
-        "Selling Price",
-        "Line Total",
-        "Cost Price",
-        "Total Cost",
-        "Profit",
-        "Profit Margin %",
-      ],
-      numericColumns: isCombined
-        ? [5, 6, 7, 8, 9, 10, 11]
-        : [4, 5, 6, 7, 8, 9, 10],
-      rows,
-    });
-  };
-
-  // 🚀 Auto-update date range on mode change
-  useEffect(() => {
-    const today = new Date();
-    let start: Date = new Date();
-    let end: Date = new Date();
-
-    if (mode === "daily") {
-      start = today;
-      end = today;
-    }
-
-    if (mode === "weekly") {
-      const weekStart = new Date();
-      weekStart.setDate(today.getDate() - 6);
-      start = weekStart;
-      end = today;
-    }
-
-    if (mode === "monthly") {
-      start = new Date(today.getFullYear(), today.getMonth(), 1);
-      end = today;
-    }
-
-    if (mode !== "custom")
-      setRange([{ startDate: start, endDate: end, key: "selection" }]);
-  }, [mode]);
+  }, [isAdmin, selectedBranchId, txTypes, range]);
 
   useEffect(() => {
-    if (isAdmin && selectedBranchId) {
-      fetchData();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, selectedBranchId, mode, range, basis, txTypesKey]);
+    load();
+  }, [load]);
 
-  // Restrict access to admin only - must be after all hooks
   if (!isAdmin) return <Notfoundpage />;
+
+  const t = data?.totals;
+  const hasSales = !!data && (data.lines.length > 0 || data.collections.length > 0 || data.totals.expenses > 0);
+
+  const doExport = (kind: "pdf" | "excel") => {
+    if (!data) return;
+    const args = { title, fileName, range, data, showChannels: isCombined };
+    try {
+      if (kind === "pdf") exportProfitPdf(args);
+      else exportProfitExcel(args);
+    } catch (err) {
+      console.error(err);
+      toast.error("Export failed");
+    }
+  };
+
+  const kpis: {
+    label: string;
+    value: string;
+    sub?: string;
+    help: string;
+    icon: LucideIcon;
+    tone: string;
+    negative?: boolean;
+  }[] = t
+    ? [
+        {
+          label: "Total sales",
+          value: peso(t.sales),
+          sub: `${t.transactions.toLocaleString()} transactions`,
+          help: "Invoiced total of every sale dated in the period — the same figure the Sales and Daily tabs add up.",
+          icon: ShoppingCart,
+          tone: "bg-blue-50 text-blue-600",
+        },
+        {
+          label: "Collections",
+          value: peso(t.collections),
+          sub: "Cash received in period",
+          help: isCombined || channel === "consignment"
+            ? "Cash received in the period: bulk invoice payments and consignment settlements, by payment date. Includes payments on sales from earlier periods."
+            : "Cash received in the period by payment date. Includes payments on sales from earlier periods.",
+          icon: Wallet,
+          tone: "bg-indigo-50 text-indigo-600",
+        },
+        {
+          label: "Cost of goods",
+          value: peso(t.cost),
+          sub: "FIFO purchase cost",
+          help: "Purchase (FIFO) cost of the items sold: cost price × quantity for each line item.",
+          icon: PackageMinus,
+          tone: "bg-orange-50 text-orange-600",
+        },
+        {
+          label: "Gross profit",
+          value: peso(t.grossProfit),
+          sub: `${pct(marginOf(t.grossProfit, t.sales))} gross margin`,
+          help: "Total sales minus cost of goods. Margin = gross profit ÷ sales.",
+          icon: t.grossProfit >= 0 ? TrendingUp : TrendingDown,
+          tone: "bg-emerald-50 text-emerald-600",
+          negative: t.grossProfit < 0,
+        },
+        {
+          label: "Expenses",
+          value: peso(t.expenses),
+          sub: "Branch operating expenses",
+          help: "Operating expenses recorded for this branch in the period (by expense date). Expenses are not tagged by sales channel, so this is the whole-branch figure.",
+          icon: Receipt,
+          tone: "bg-amber-50 text-amber-600",
+        },
+        {
+          label: "Net profit",
+          value: peso(t.netProfit),
+          sub: `${pct(marginOf(t.netProfit, t.sales))} net margin`,
+          help: "Gross profit minus branch expenses.",
+          icon: Banknote,
+          tone: t.netProfit >= 0 ? "bg-green-50 text-green-700" : "bg-red-50 text-red-600",
+          negative: t.netProfit < 0,
+        },
+        {
+          label: "Average sale",
+          value: peso(t.transactions > 0 ? t.sales / t.transactions : 0),
+          sub: "Per transaction",
+          help: "Total sales ÷ number of transactions.",
+          icon: TrendingUp,
+          tone: "bg-sky-50 text-sky-600",
+        },
+        {
+          label: "Units sold",
+          value: data!.lines.reduce((s, l) => s + l.quantity, 0).toLocaleString(),
+          sub: `${data!.lines.length.toLocaleString()} line items`,
+          help: "Total quantity of all items sold in the period.",
+          icon: Boxes,
+          tone: "bg-violet-50 text-violet-600",
+        },
+      ]
+    : [];
+
+  const toggleSeries = (key: ProfitSeriesKey) =>
+    setHidden((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const chartData = (data?.months ?? []).map((m) => ({
+    ...m,
+    label: monthLabel(m.month, "MMM yy"),
+  }));
+
+  const lines = data?.lines ?? [];
+  const collections = data?.collections ?? [];
+  const visibleLines = showAllLines ? lines : lines.slice(0, DETAIL_PREVIEW);
+  const visibleCollections = showAllCollections
+    ? collections
+    : collections.slice(0, DETAIL_PREVIEW);
 
   return (
     <div className="space-y-6">
-      {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Date Range
-              </label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="Select date range"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="daily" className="truncate">
-                    Today
-                  </SelectItem>
-                  <SelectItem value="weekly" className="truncate">
-                    This Week
-                  </SelectItem>
-                  <SelectItem value="monthly" className="truncate">
-                    This Month
-                  </SelectItem>
-                  <SelectItem value="custom" className="truncate">
-                    Custom Range
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+      {/* HEADER + PERIOD */}
+      <Card className="border py-0 shadow-sm">
+        <CardContent className="space-y-4 p-5">
+          <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-gray-900">
+                {reportName} performance
+              </h2>
+              <p className="text-sm text-gray-500">
+                {formatPeriod(range)}
+                {data && ` · ${data.months.length} month${data.months.length === 1 ? "" : "s"}`}
+              </p>
             </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Basis
-              </label>
-              <Select value={basis} onValueChange={setBasis}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="Select basis"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="all" className="truncate">
-                    All Sales
-                  </SelectItem>
-                  <SelectItem value="collected" className="truncate">
-                    Payments Received
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5 flex flex-col justify-end">
-              <div className="flex gap-2">
-                <Button
-                  onClick={fetchData}
-                  variant="blue"
-                  size="sm"
-                  disabled={loading}
-                  className="flex-1 md:flex-initial"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                  )}
-                  Generate
-                </Button>
-                {hasData && (
-                  <Button onClick={exportPdf} variant="green" size="sm">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export
-                  </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={load}
+                disabled={loading}
+                aria-label="Refresh report"
+              >
+                {loading ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-4 w-4" />
                 )}
-              </div>
+                Refresh
+              </Button>
+              <Button
+                variant="blue"
+                size="sm"
+                onClick={() => doExport("pdf")}
+                disabled={loading || !hasSales}
+              >
+                <FileText className="h-4 w-4" />
+                Download PDF
+              </Button>
+              <Button
+                variant="green"
+                size="sm"
+                onClick={() => doExport("excel")}
+                disabled={loading || !hasSales}
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Download Excel
+              </Button>
             </div>
           </div>
-
-          {/* DATE PICKER FOR CUSTOM */}
-          {mode === "custom" && (
-            <div className="mt-2 pt-4 border-t">
-              <label className="text-sm font-medium text-gray-700 mb-3 block">
-                Select Custom Date Range
-              </label>
-              <div className="flex justify-center">
-                <DateRangePicker
-                  onChange={(item) =>
-                    setRange([
-                      {
-                        startDate: item.selection.startDate ?? new Date(),
-                        endDate: item.selection.endDate ?? new Date(),
-                        key: "selection",
-                      },
-                    ])
-                  }
-                  moveRangeOnFirstSelection={false}
-                  ranges={range}
-                />
-              </div>
-            </div>
-          )}
+          <ReportPeriodPicker
+            preset={preset}
+            range={range}
+            onChange={(p, r) => {
+              setPreset(p);
+              setRange(r);
+            }}
+          />
         </CardContent>
       </Card>
 
-      {/* SUMMARY CARDS */}
-      {hasData && (
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-1">
-                    <p className="text-sm text-gray-500">
-                      {basis === "collected"
-                        ? "Total Collected"
-                        : "Total Revenue"}
-                    </p>
-                    <CardInfo
-                      label={
-                        basis === "collected"
-                          ? "Total Collected"
-                          : "Total Revenue"
-                      }
-                      text={
-                        basis === "collected"
-                          ? "Total cash received from payments dated within the selected period and channel — including payments on invoices from earlier periods."
-                          : "Sum of every line-item sales total for transactions in the selected period and channel. Recognized when the sale is made."
-                      }
-                    />
-                  </div>
-                  <p className="text-2xl font-bold">
-                    ₱
-                    {summary.totalRevenue.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </p>
-                </div>
-                <DollarSign className="h-8 w-8 text-green-500" />
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-1">
-                    <p className="text-sm text-gray-500">
-                      {basis === "collected" ? "Est. Cost" : "Total Cost"}
-                    </p>
-                    <CardInfo
-                      label={basis === "collected" ? "Est. Cost" : "Total Cost"}
-                      text={
-                        basis === "collected"
-                          ? "Estimated cost of goods for the cash collected, allocated to each payment in proportion to its transaction's cost-to-revenue ratio."
-                          : "Purchase (FIFO) cost of the items sold: cost price × quantity for each line item."
-                      }
-                    />
-                  </div>
-                  <p className="text-2xl font-bold">
-                    ₱
-                    {summary.totalCost.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </p>
-                </div>
-                <DollarSign className="h-8 w-8 text-red-500" />
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-1">
-                    <p className="text-sm text-gray-500">
-                      {basis === "collected" ? "Est. Profit" : "Total Profit"}
-                    </p>
-                    <CardInfo
-                      label={
-                        basis === "collected" ? "Est. Profit" : "Total Profit"
-                      }
-                      text={
-                        basis === "collected"
-                          ? "Collected amount minus estimated cost."
-                          : "Revenue minus total cost."
-                      }
-                    />
-                  </div>
-                  <p
-                    className={`text-2xl font-bold ${summary.totalProfit >= 0 ? "text-green-600" : "text-red-600"}`}
-                  >
-                    ₱
-                    {summary.totalProfit.toLocaleString("en-US", {
-                      minimumFractionDigits: 2,
-                      maximumFractionDigits: 2,
-                    })}
-                  </p>
-                </div>
-                <TrendingUp className="h-8 w-8 text-blue-500" />
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardContent className="p-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <div className="flex items-center gap-1">
-                    <p className="text-sm text-gray-500">Profit Margin</p>
-                    <CardInfo
-                      label="Profit Margin"
-                      text="Profit as a percentage of revenue (Profit ÷ Revenue × 100)."
-                    />
-                  </div>
-                  <p
-                    className={`text-2xl font-bold ${summary.profitMargin >= 0 ? "text-green-600" : "text-red-600"}`}
-                  >
-                    {summary.profitMargin.toFixed(2)}%
-                  </p>
-                </div>
-                <TrendingUp className="h-8 w-8 text-purple-500" />
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+      {/* KPI TILES */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-busy={loading}>
+        {loading || !data
+          ? Array.from({ length: 8 }).map((_, i) => (
+              <Card key={i} className="py-0">
+                <CardContent className="space-y-3 p-5">
+                  <Skeleton className="h-4 w-24" />
+                  <Skeleton className="h-7 w-36" />
+                  <Skeleton className="h-3 w-28" />
+                </CardContent>
+              </Card>
+            ))
+          : kpis.map((k) => {
+              const Icon = k.icon;
+              return (
+                <Card key={k.label} className="py-0 transition-shadow hover:shadow-md">
+                  <CardContent className="p-5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1">
+                          <p className="text-sm font-medium text-gray-500">{k.label}</p>
+                          <CardInfo label={k.label} text={k.help} />
+                        </div>
+                        <p
+                          className={cn(
+                            "mt-1 truncate text-2xl font-bold tabular-nums text-gray-900",
+                            k.negative && "text-red-600"
+                          )}
+                        >
+                          {k.value}
+                        </p>
+                        {k.sub && (
+                          <p className="mt-0.5 text-xs text-gray-500">
+                            {k.negative && <span className="font-semibold text-red-600">Loss · </span>}
+                            {k.sub}
+                          </p>
+                        )}
+                      </div>
+                      <div className={cn("flex h-10 w-10 shrink-0 items-center justify-center rounded-lg", k.tone)}>
+                        <Icon className="h-5 w-5" aria-hidden />
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
+      </div>
 
-      {/* REPORT TABLE */}
+      {/* MONTHLY CHART */}
       <Card>
-        <CardHeader>
-          <CardTitle className="text-lg">Profit Report</CardTitle>
-          {basis === "collected" && (
-            <p className="text-sm text-gray-500">
-              Based on payments received (by payment date). Cost and profit are
-              estimated per payment in proportion to each transaction&apos;s
-              margin. This is cash collected within the period and includes
-              payments on invoices from earlier periods, so it can be higher
-              than &quot;All Sales&quot; for the same range.
-              {isCombined && (
-                <>
-                  {" "}
-                  Note: consignment sales don&apos;t record payments here, so
-                  only bulk collections appear in this view.
-                </>
-              )}
-              {!channels && channel && channel !== "bulk" && (
-                <>
-                  {" "}
-                  Note: {channel} sales don&apos;t record payments here, so this
-                  view will be empty for this channel.
-                </>
-              )}
-            </p>
-          )}
+        <CardHeader className="flex flex-col gap-3 pb-2 md:flex-row md:items-center md:justify-between">
+          <CardTitle className="text-base">Monthly performance</CardTitle>
+          <div className="flex flex-wrap gap-2" aria-label="Chart series">
+            {PROFIT_SERIES.map((s) => {
+              const on = !hidden.has(s.key);
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  aria-pressed={on}
+                  onClick={() => toggleSeries(s.key)}
+                  className={cn(
+                    "inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors",
+                    "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500",
+                    on ? "border-gray-200 bg-white text-gray-700" : "border-dashed border-gray-300 bg-gray-50 text-gray-400 line-through"
+                  )}
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-sm"
+                    style={{ background: on ? s.light : "transparent", border: `1.5px solid ${s.light}` }}
+                    aria-hidden
+                  />
+                  {s.label}
+                </button>
+              );
+            })}
+          </div>
         </CardHeader>
         <CardContent>
-          {loading ? (
-            <div className="flex justify-center items-center py-12">
-              <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
-            </div>
-          ) : !hasData ? (
-            <div className="text-center py-12">
-              <p className="text-gray-500">No records found</p>
-            </div>
-          ) : basis === "collected" ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b bg-gray-50">
-                    <th className="p-3 text-left font-semibold">Payment Date</th>
-                    <th className="p-3 text-left font-semibold">
-                      Transaction #
-                    </th>
-                    <th className="p-3 text-left font-semibold">
-                      Transaction Date
-                    </th>
-                    <th className="p-3 text-left font-semibold">Customer</th>
-                    <th className="p-3 text-left font-semibold">Method</th>
-                    <th className="p-3 text-right font-semibold">
-                      Amount Collected
-                    </th>
-                    <th className="p-3 text-right font-semibold">Est. Cost</th>
-                    <th className="p-3 text-right font-semibold">Est. Profit</th>
-                    <th className="p-3 text-right font-semibold">Margin %</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {collectedRows.map((r) => (
-                    <tr key={r.id} className="border-b hover:bg-gray-50">
-                      <td className="p-3">
-                        {format(parseISO(r.payment_date), "MMM dd, yyyy HH:mm")}
-                      </td>
-                      <td className="p-3 font-medium">
-                        {r.transaction_number}
-                      </td>
-                      <td className="p-3">
-                        {r.transaction_date
-                          ? format(parseISO(r.transaction_date), "MMM dd, yyyy")
-                          : "-"}
-                      </td>
-                      <td className="p-3">{r.customer_name || "-"}</td>
-                      <td className="p-3">{r.payment_method || "-"}</td>
-                      <td className="p-3 text-right font-semibold">
-                        ₱
-                        {r.amount.toLocaleString("en-US", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td className="p-3 text-right">
-                        ₱
-                        {r.cost.toLocaleString("en-US", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td
-                        className={`p-3 text-right font-semibold ${r.profit >= 0 ? "text-green-600" : "text-red-600"}`}
-                      >
-                        ₱
-                        {r.profit.toLocaleString("en-US", {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}
-                      </td>
-                      <td
-                        className={`p-3 text-right font-semibold ${r.margin >= 0 ? "text-green-600" : "text-red-600"}`}
-                      >
-                        {r.margin.toFixed(2)}%
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          {loading || !data ? (
+            <Skeleton className="h-80 w-full" />
+          ) : !hasSales ? (
+            <EmptyState />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="border-b bg-gray-50">
-                    <th className="p-3 text-left font-semibold">Date</th>
-                    <th className="p-3 text-left font-semibold">
-                      Transaction #
-                    </th>
-                    {isCombined && (
-                      <th className="p-3 text-left font-semibold">Type</th>
-                    )}
-                    <th className="p-3 text-left font-semibold">Customer</th>
-                    <th className="p-3 text-left font-semibold">Product</th>
-                    <th className="p-3 text-right font-semibold">Qty</th>
-                    <th className="p-3 text-right font-semibold">
-                      Selling Price
-                    </th>
-                    <th className="p-3 text-right font-semibold">Cost Price</th>
-                    <th className="p-3 text-right font-semibold">Line Total</th>
-                    <th className="p-3 text-right font-semibold">Profit</th>
-                    <th className="p-3 text-right font-semibold">Margin %</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {reportData.map((t) =>
-                    t.transaction_items.map((item: any, idx: number) => {
-                      const costPrice = Number(
-                        item.stock?.purchase_price || 0
-                      );
-                      const cost = costPrice * (item.quantity || 0);
-                      const profit = Number(item.total) - cost;
-                      const margin =
-                        Number(item.total) > 0
-                          ? (profit / Number(item.total)) * 100
-                          : 0;
-
-                      return (
-                        <tr
-                          key={t.id + "-" + idx}
-                          className="border-b hover:bg-gray-50"
-                        >
-                          <td className="p-3">
-                            {format(
-                              parseISO(t.created_at),
-                              "MMM dd, yyyy HH:mm"
-                            )}
-                          </td>
-                          <td className="p-3 font-medium">
-                            {t.transaction_number}
-                          </td>
-                          {isCombined && (
-                            <td className="p-3">
-                              {TX_TYPE_LABEL[t.transaction_type] ||
-                                t.transaction_type}
-                            </td>
-                          )}
-                          <td className="p-3">{t.customer_name || "-"}</td>
-                          <td className="p-3">{item.product?.name || "-"}</td>
-                          <td className="p-3 text-right">{item.quantity}</td>
-                          <td className="p-3 text-right">
-                            ₱
-                            {Number(item.price).toLocaleString("en-US", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </td>
-                          <td className="p-3 text-right">
-                            ₱
-                            {costPrice.toLocaleString("en-US", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </td>
-                          <td className="p-3 text-right font-semibold">
-                            ₱
-                            {Number(item.total).toLocaleString("en-US", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </td>
-                          <td
-                            className={`p-3 text-right font-semibold ${profit >= 0 ? "text-green-600" : "text-red-600"}`}
-                          >
-                            ₱
-                            {profit.toLocaleString("en-US", {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}
-                          </td>
-                          <td
-                            className={`p-3 text-right font-semibold ${margin >= 0 ? "text-green-600" : "text-red-600"}`}
-                          >
-                            {margin.toFixed(2)}%
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+            <div className="h-80 w-full" role="img" aria-label="Bar chart of sales, cost of goods, gross profit and expenses by month. The monthly summary table below lists the same figures.">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={chartData} barGap={2} barCategoryGap="18%" margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
+                  <CartesianGrid vertical={false} stroke="currentColor" className="text-gray-200" />
+                  <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 12, fill: "#6b7280" }} />
+                  <YAxis
+                    tickFormatter={compactPeso}
+                    tickLine={false}
+                    axisLine={false}
+                    width={64}
+                    tick={{ fontSize: 12, fill: "#6b7280" }}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "rgba(148,163,184,0.12)" }}
+                    content={<ChartTooltip />}
+                  />
+                  {PROFIT_SERIES.filter((s) => !hidden.has(s.key)).map((s) => (
+                    <Bar
+                      key={s.key}
+                      dataKey={s.key}
+                      name={s.label}
+                      fill={s.light}
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={36}
+                    />
+                  ))}
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           )}
         </CardContent>
       </Card>
+
+      {/* CHANNEL MIX (combined report) */}
+      {isCombined && data && hasSales && !loading && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-base">By channel</CardTitle>
+          </CardHeader>
+          <CardContent className="grid gap-4 md:grid-cols-2">
+            {data.channels.map((c) => {
+              const share = data.totals.sales > 0 ? (c.sales / data.totals.sales) * 100 : 0;
+              return (
+                <div key={c.type} className="rounded-lg border p-4">
+                  <div className="flex items-baseline justify-between">
+                    <p className="font-semibold text-gray-900">{c.label}</p>
+                    <p className="text-sm text-gray-500">{pct(share)} of sales</p>
+                  </div>
+                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-100">
+                    <div className="h-full rounded-full bg-blue-600" style={{ width: `${share}%` }} />
+                  </div>
+                  <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
+                    <dt className="text-gray-500">Sales</dt>
+                    <dd className="text-right font-medium tabular-nums">{peso(c.sales)}</dd>
+                    <dt className="text-gray-500">Cost of goods</dt>
+                    <dd className="text-right tabular-nums">{peso(c.cost)}</dd>
+                    <dt className="text-gray-500">Gross profit</dt>
+                    <dd className={cn("text-right font-medium tabular-nums", c.grossProfit < 0 && "text-red-600")}>
+                      {peso(c.grossProfit)} <span className="text-xs text-gray-500">({pct(marginOf(c.grossProfit, c.sales))})</span>
+                    </dd>
+                    <dt className="text-gray-500">Transactions</dt>
+                    <dd className="text-right tabular-nums">{c.transactions.toLocaleString()}</dd>
+                  </dl>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
+
+      {/* TABLES */}
+      {data && hasSales && !loading && (
+        <Card>
+          <CardContent className="p-5">
+            <Tabs defaultValue="monthly">
+              <TabsList className="h-auto flex-wrap bg-gray-100 p-1">
+                <TabsTrigger value="monthly" className="px-4 py-2">Monthly summary</TabsTrigger>
+                <TabsTrigger value="lines" className="px-4 py-2">
+                  Sales detail <span className="ml-1.5 text-xs text-gray-500">{lines.length.toLocaleString()}</span>
+                </TabsTrigger>
+                <TabsTrigger value="collections" className="px-4 py-2">
+                  Collections <span className="ml-1.5 text-xs text-gray-500">{collections.length.toLocaleString()}</span>
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="monthly" className="mt-4">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b bg-gray-50 text-gray-600">
+                        <Th>Month</Th>
+                        <Th right>Txns</Th>
+                        <Th right>Sales</Th>
+                        <Th right>Cost of goods</Th>
+                        <Th right>Gross profit</Th>
+                        <Th right>Margin</Th>
+                        <Th right>Collections</Th>
+                        <Th right>Expenses</Th>
+                        <Th right>Net profit</Th>
+                      </tr>
+                    </thead>
+                    <tbody className="tabular-nums">
+                      {data.months.map((m) => (
+                        <tr key={m.month} className="border-b hover:bg-gray-50">
+                          <td className="p-3 font-medium">{monthLabel(m.month)}</td>
+                          <td className="p-3 text-right">{m.transactions}</td>
+                          <td className="p-3 text-right">{peso(m.sales)}</td>
+                          <td className="p-3 text-right">{peso(m.cost)}</td>
+                          <td className={cn("p-3 text-right font-medium", m.grossProfit < 0 && "text-red-600")}>{peso(m.grossProfit)}</td>
+                          <td className="p-3 text-right">{pct(marginOf(m.grossProfit, m.sales))}</td>
+                          <td className="p-3 text-right">{peso(m.collections)}</td>
+                          <td className="p-3 text-right">{peso(m.expenses)}</td>
+                          <td className={cn("p-3 text-right font-semibold", m.netProfit < 0 ? "text-red-600" : "text-green-700")}>{peso(m.netProfit)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                    <tfoot className="tabular-nums">
+                      <tr className="bg-gray-100 font-semibold">
+                        <td className="p-3">Total</td>
+                        <td className="p-3 text-right">{t!.transactions}</td>
+                        <td className="p-3 text-right">{peso(t!.sales)}</td>
+                        <td className="p-3 text-right">{peso(t!.cost)}</td>
+                        <td className="p-3 text-right">{peso(t!.grossProfit)}</td>
+                        <td className="p-3 text-right">{pct(marginOf(t!.grossProfit, t!.sales))}</td>
+                        <td className="p-3 text-right">{peso(t!.collections)}</td>
+                        <td className="p-3 text-right">{peso(t!.expenses)}</td>
+                        <td className={cn("p-3 text-right", t!.netProfit < 0 ? "text-red-600" : "text-green-700")}>{peso(t!.netProfit)}</td>
+                      </tr>
+                    </tfoot>
+                  </table>
+                </div>
+              </TabsContent>
+
+              <TabsContent value="lines" className="mt-4">
+                {lines.length === 0 ? (
+                  <EmptyState text="No sales in this period." />
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b bg-gray-50 text-gray-600">
+                            <Th>Date</Th>
+                            <Th>Transaction #</Th>
+                            {isCombined && <Th>Type</Th>}
+                            <Th>Customer</Th>
+                            <Th>Product</Th>
+                            <Th right>Qty</Th>
+                            <Th right>Price</Th>
+                            <Th right>Unit cost</Th>
+                            <Th right>Line total</Th>
+                            <Th right>Profit</Th>
+                            <Th right>Margin</Th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleLines.map((l, i) => (
+                            <tr key={`${l.txId}-${i}`} className="border-b hover:bg-gray-50">
+                              <td className="whitespace-nowrap p-3">{fmtDateTime(l.date)}</td>
+                              <td className="p-3 font-medium">{l.transactionNumber}</td>
+                              {isCombined && <td className="p-3">{l.type}</td>}
+                              <td className="p-3">{l.customer}</td>
+                              <td className="p-3">{l.product}</td>
+                              <td className="p-3 text-right tabular-nums">{l.quantity}</td>
+                              <td className="p-3 text-right tabular-nums">{peso(l.price)}</td>
+                              <td className="p-3 text-right tabular-nums">{peso(l.costPrice)}</td>
+                              <td className="p-3 text-right font-medium tabular-nums">{peso(l.lineTotal)}</td>
+                              <td className={cn("p-3 text-right font-medium tabular-nums", l.profit < 0 ? "text-red-600" : "text-green-700")}>{peso(l.profit)}</td>
+                              <td className="p-3 text-right tabular-nums">{pct(marginOf(l.profit, l.lineTotal))}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <ShowMore
+                      shown={visibleLines.length}
+                      total={lines.length}
+                      onClick={() => setShowAllLines(true)}
+                    />
+                  </>
+                )}
+              </TabsContent>
+
+              <TabsContent value="collections" className="mt-4">
+                {collections.length === 0 ? (
+                  <EmptyState text="No payments received in this period." />
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead>
+                          <tr className="border-b bg-gray-50 text-gray-600">
+                            <Th>Payment date</Th>
+                            <Th>Source</Th>
+                            <Th>Reference</Th>
+                            <Th>Customer</Th>
+                            <Th>Method</Th>
+                            <Th right>Amount</Th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleCollections.map((c) => (
+                            <tr key={c.id} className="border-b hover:bg-gray-50">
+                              <td className="whitespace-nowrap p-3">{fmtDateTime(c.date)}</td>
+                              <td className="p-3">{c.source}</td>
+                              <td className="p-3 font-medium">{c.reference}</td>
+                              <td className="p-3">{c.customer}</td>
+                              <td className="p-3">{c.method}</td>
+                              <td className="p-3 text-right font-medium tabular-nums">{peso(c.amount)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <ShowMore
+                      shown={visibleCollections.length}
+                      total={collections.length}
+                      onClick={() => setShowAllCollections(true)}
+                    />
+                  </>
+                )}
+              </TabsContent>
+            </Tabs>
+          </CardContent>
+        </Card>
+      )}
+    </div>
+  );
+};
+
+const Th = ({ children, right }: { children: React.ReactNode; right?: boolean }) => (
+  <th className={cn("whitespace-nowrap p-3 font-semibold", right ? "text-right" : "text-left")}>
+    {children}
+  </th>
+);
+
+const EmptyState = ({ text = "No sales, collections or expenses in this period." }: { text?: string }) => (
+  <div className="flex flex-col items-center justify-center gap-2 py-14 text-center">
+    <ShoppingCart className="h-8 w-8 text-gray-300" aria-hidden />
+    <p className="text-sm text-gray-500">{text}</p>
+    <p className="text-xs text-gray-400">Try a longer period above.</p>
+  </div>
+);
+
+const ShowMore = ({ shown, total, onClick }: { shown: number; total: number; onClick: () => void }) =>
+  shown < total ? (
+    <div className="mt-3 flex items-center justify-between text-sm text-gray-500">
+      <span>
+        Showing {shown.toLocaleString()} of {total.toLocaleString()}. Downloads always include every row.
+      </span>
+      <Button variant="outline" size="sm" onClick={onClick}>
+        Show all
+      </Button>
+    </div>
+  ) : null;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const ChartTooltip = ({ active, payload, label }: any) => {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload;
+  return (
+    <div className="min-w-48 rounded-lg border bg-white p-3 text-xs shadow-lg">
+      <p className="mb-2 font-semibold text-gray-900">{label}</p>
+      {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
+      {payload.map((p: any) => (
+        <div key={p.dataKey} className="flex items-center justify-between gap-4 py-0.5">
+          <span className="flex items-center gap-2 text-gray-600">
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ background: p.fill }} aria-hidden />
+            {p.name}
+          </span>
+          <span className="font-medium tabular-nums text-gray-900">{peso(p.value)}</span>
+        </div>
+      ))}
+      <div className="mt-2 flex justify-between gap-4 border-t pt-2">
+        <span className="text-gray-600">Net profit</span>
+        <span className={cn("font-semibold tabular-nums", row.netProfit < 0 ? "text-red-600" : "text-green-700")}>
+          {peso(row.netProfit)}
+        </span>
+      </div>
     </div>
   );
 };

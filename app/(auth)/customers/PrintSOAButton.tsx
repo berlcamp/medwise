@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client'
 
+import { parseDbTime } from '@/lib/utils/dbTime'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -133,7 +134,7 @@ export default function PrintSOAButton({ customer }: { customer: Customer }) {
       let runningTotal = 0
       for (const tx of transactions) {
         const date = tx.created_at
-          ? format(new Date(tx.created_at), 'yyyy-MM-dd')
+          ? format(parseDbTime(tx.created_at), 'yyyy-MM-dd')
           : '-'
         const ref = tx.reference_number || '-'
         const txnum = tx.transaction_number || '-'

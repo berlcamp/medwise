@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client'
+import { parseDbTime } from '@/lib/utils/dbTime'
 import { DeliveryReceiptPrint } from '@/components/printables/DeliveryReceiptPrint'
 import { InvoicePrint } from '@/components/printables/InvoicePrint'
 import { Button } from '@/components/ui/button'
@@ -198,7 +199,7 @@ export const List = ({ onRefresh }: Props) => {
                   <div className="font-semibold">{item.transaction_number}</div>
                   <div className="text-xs text-gray-500">
                     {item.created_at &&
-                      format(new Date(item.created_at), 'MMM dd, yyyy')}
+                      format(parseDbTime(item.created_at), 'MMM dd, yyyy')}
                   </div>
                 </div>
               </td>

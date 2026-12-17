@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { PaymentHistoryPrint } from "@/components/printables/PaymentHistoryPrint";
 import { StockBatchDetailsModal } from "@/components/StockBatchDetailsModal";
 import { Badge } from "@/components/ui/badge";
@@ -213,7 +214,7 @@ export function TransactionDetailsModal({
                       <p className="font-semibold">
                         {transaction.created_at &&
                           format(
-                            new Date(transaction.created_at),
+                            parseDbTime(transaction.created_at),
                             "MMM dd, yyyy"
                           )}
                       </p>

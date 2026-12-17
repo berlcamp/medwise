@@ -1,5 +1,6 @@
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { StockBatchDetailsModal } from "@/components/StockBatchDetailsModal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -127,7 +128,7 @@ export const StockCardReport = () => {
       ],
       numericColumns: [4],
       rows: filteredMovements.map((m) => [
-        format(parseISO(m.created_at), "MMM dd, yyyy HH:mm"),
+        format(parseDbTime(m.created_at), "MMM dd, yyyy HH:mm"),
         m.product_name,
         `${m.batch_no ? `Batch: ${m.batch_no}, ` : ""}${
           m.manufacturer ? `Mfg: ${m.manufacturer}, ` : ""
@@ -244,7 +245,7 @@ export const StockCardReport = () => {
                     return (
                       <tr key={m.id} className="border-b hover:bg-gray-50">
                         <td className="p-3">
-                          {format(parseISO(m.created_at), "MMM dd, yyyy HH:mm")}
+                          {format(parseDbTime(m.created_at), "MMM dd, yyyy HH:mm")}
                         </td>
                         <td className="p-3 font-medium">{m.product_name}</td>
                         <td className="p-3 text-sm">

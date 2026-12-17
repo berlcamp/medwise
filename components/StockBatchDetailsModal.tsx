@@ -1,5 +1,6 @@
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { EditStockModal } from "@/app/(auth)/productstocks/EditStockModal";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ interface Props {
 
 const formatDate = (value?: string | null) => {
   if (!value) return "-";
-  const parsed = parseISO(value);
+  const parsed = parseDbTime(value);
   return isValid(parsed) ? format(parsed, "MMM dd, yyyy") : "-";
 };
 

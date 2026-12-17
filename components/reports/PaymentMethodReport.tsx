@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { dayKeyBoundsUtc, fetchAllResult } from "@/lib/utils/reportDates";
 import { Button } from "@/components/ui/button";
 import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
@@ -76,16 +77,21 @@ export const PaymentMethodReport = () => {
 
     const start = formatLocalDate(startDate);
     const end = formatLocalDate(endDate);
+    // Exact UTC bounds for the local days — see lib/utils/dbTime.ts.
+    const { from: utcFrom, to: utcTo } = dayKeyBoundsUtc(start, end);
 
     try {
-      const { data: transactions, error } = await supabase
-        .from("transactions")
-        .select("id, total_amount, payment_type, payment_status, created_at")
-        .eq("branch_id", selectedBranchId)
-        // Exclude consignment hand-off transactions (goods on loan, not sales)
-        .in("transaction_type", REPORTABLE_SALE_TYPES)
-        .gte("created_at", `${start} 00:00:00`)
-        .lte("created_at", `${end} 23:59:59`);
+      const { data: transactions, error } = await fetchAllResult(() =>
+        supabase
+          .from("transactions")
+          .select("id, total_amount, payment_type, payment_status, created_at")
+          .eq("branch_id", selectedBranchId)
+          // Exclude consignment hand-off transactions (goods on loan, not sales)
+          .in("transaction_type", REPORTABLE_SALE_TYPES)
+          .gte("created_at", utcFrom)
+          .lte("created_at", utcTo)
+          .order("id", { ascending: true })
+      );
 
       if (error) throw error;
 

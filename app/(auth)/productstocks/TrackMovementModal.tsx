@@ -1,10 +1,11 @@
 'use client'
 
+import { parseDbTime } from '@/lib/utils/dbTime'
 import { Button } from '@/components/ui/button'
 import { supabase } from '@/lib/supabase/client'
 import { ProductStock } from '@/types'
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react'
-import { format, parseISO } from 'date-fns'
+import { format } from 'date-fns'
 import {
   ArrowDownCircle,
   ArrowRightLeft,
@@ -229,8 +230,8 @@ export const TrackMovementModal = ({
       }
 
       collected.sort((a, b) => {
-        const ta = a.date ? new Date(a.date).getTime() : 0
-        const tb = b.date ? new Date(b.date).getTime() : 0
+        const ta = a.date ? parseDbTime(a.date).getTime() : 0
+        const tb = b.date ? parseDbTime(b.date).getTime() : 0
         return tb - ta
       })
 
@@ -250,7 +251,7 @@ export const TrackMovementModal = ({
   const formatDate = (d?: string) => {
     if (!d) return '-'
     try {
-      return format(parseISO(d), 'MMM dd, yyyy hh:mm a')
+      return format(parseDbTime(d), 'MMM dd, yyyy hh:mm a')
     } catch {
       return d
     }
@@ -259,7 +260,7 @@ export const TrackMovementModal = ({
   const formatDay = (d?: string) => {
     if (!d) return '-'
     try {
-      return format(parseISO(d), 'MMM dd, yyyy')
+      return format(parseDbTime(d), 'MMM dd, yyyy')
     } catch {
       return d
     }

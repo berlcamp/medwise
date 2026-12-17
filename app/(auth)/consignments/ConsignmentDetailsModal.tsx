@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
 import { DeliveryReceiptPrint } from "@/components/printables/DeliveryReceiptPrint";
 import { InvoicePrint } from "@/components/printables/InvoicePrint";
@@ -842,7 +843,7 @@ export function ConsignmentDetailsModal({
                       <p className="text-gray-500 text-xs">Created</p>
                       <p className="font-semibold">
                         {format(
-                          new Date(consignmentData.created_at),
+                          parseDbTime(consignmentData.created_at),
                           "MMM dd, yyyy"
                         )}
                       </p>
@@ -972,7 +973,7 @@ export function ConsignmentDetailsModal({
                                   </span>
                                   <span className="text-xs text-gray-500 ml-2">
                                     {format(
-                                      new Date(tx.created_at),
+                                      parseDbTime(tx.created_at),
                                       "MMM dd, yyyy"
                                     )}
                                   </span>
@@ -1246,7 +1247,7 @@ export function ConsignmentDetailsModal({
                                       </TableCell>
                                       <TableCell>
                                         {format(
-                                          new Date(tx.created_at),
+                                          parseDbTime(tx.created_at),
                                           "MMM dd, yyyy HH:mm"
                                         )}
                                       </TableCell>
@@ -1323,7 +1324,7 @@ export function ConsignmentDetailsModal({
                                       </TableCell>
                                       <TableCell>
                                         {format(
-                                          new Date(tx.created_at),
+                                          parseDbTime(tx.created_at),
                                           "MMM dd, yyyy HH:mm"
                                         )}
                                       </TableCell>

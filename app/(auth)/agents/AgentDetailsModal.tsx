@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -476,7 +477,7 @@ export function AgentDetailsModal({ isOpen, onClose, agent }: Props) {
                                   <TableCell>
                                     {transaction.created_at
                                       ? format(
-                                          new Date(transaction.created_at),
+                                          parseDbTime(transaction.created_at),
                                           "MMM dd, yyyy"
                                         )
                                       : "-"}

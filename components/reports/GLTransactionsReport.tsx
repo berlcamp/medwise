@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { dayKeyBoundsUtc, parseDbTime } from "@/lib/utils/dbTime";
+import { fetchAllResult } from "@/lib/utils/reportDates";
 import { useEffect, useState } from "react";
 import { DateRangePicker } from "react-date-range";
 import "react-date-range/dist/styles.css";
@@ -10,7 +12,7 @@ import { billingAgencies, REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { Transaction } from "@/types";
-import { format, parseISO } from "date-fns";
+import { format } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
 import {
   DollarSign,
@@ -103,26 +105,33 @@ export default function GLTransactionsReport() {
 
     const start = formatLocalDate(range[0].startDate);
     const end = formatLocalDate(range[0].endDate);
+    // Exact UTC bounds for the local days — see lib/utils/dbTime.ts.
+    const { from: utcFrom, to: utcTo } = dayKeyBoundsUtc(start, end);
 
-    const query = supabase
-      .from("transactions")
-      .select(
-        `*,
-      transaction_items (*, product:product_id(name))`
-      )
-      .eq("branch_id", selectedBranchId)
-      .eq("payment_type", "GL")
-      .in("transaction_type", REPORTABLE_SALE_TYPES)
-      .gte("created_at", `${start} 00:00:00`)
-      .lte("created_at", `${end} 23:59:59`)
-      .order("created_at", { ascending: false });
+    const build = () => {
+      const query = supabase
+        .from("transactions")
+        .select(
+          `*,
+        transaction_items (*, product:product_id(name))`
+        )
+        .eq("branch_id", selectedBranchId)
+        .eq("payment_type", "GL")
+        .in("transaction_type", REPORTABLE_SALE_TYPES)
+        .gte("created_at", utcFrom)
+        .lte("created_at", utcTo)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
 
-    // Apply billing agency filter if selected
-    if (selectedBillingAgency !== "all") {
-      query.eq("billing_agency", selectedBillingAgency);
-    }
+      // Apply billing agency filter if selected
+      if (selectedBillingAgency !== "all") {
+        query.eq("billing_agency", selectedBillingAgency);
+      }
 
-    const { data, error } = await query;
+      return query;
+    };
+
+    const { data, error } = await fetchAllResult<any>(build);
 
     if (error) {
       console.error(error);
@@ -172,7 +181,7 @@ export default function GLTransactionsReport() {
         maximumFractionDigits: 2,
       });
     const fmtDate = (d: any) =>
-      d ? format(parseISO(d), "MMM dd, yyyy HH:mm") : "-";
+      d ? format(parseDbTime(d), "MMM dd, yyyy HH:mm") : "-";
 
     const rows: (string | number)[][] = [];
     reportData.forEach((t) => {
@@ -481,7 +490,7 @@ export default function GLTransactionsReport() {
                         className="border-b hover:bg-gray-50"
                       >
                         <td className="p-3">
-                          {format(parseISO(t.created_at), "MMM dd, yyyy HH:mm")}
+                          {format(parseDbTime(t.created_at), "MMM dd, yyyy HH:mm")}
                         </td>
                         <td className="p-3 font-medium">
                           {t.transaction_number}

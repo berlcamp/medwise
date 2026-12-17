@@ -19,6 +19,12 @@ import {
 } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
 import {
+  fetchAllRows,
+  localDayKey,
+  inLocalRange,
+  paddedBounds,
+} from "@/lib/utils/reportDates";
+import {
   fetchConsignmentsForSales,
   saleStatusOf,
 } from "@/lib/utils/consignmentPayments";
@@ -87,16 +93,10 @@ export const DailySalesSummary = ({
 
     setLoading(true);
 
-    // Format dates in local timezone to avoid UTC conversion issues
-    const formatLocalDate = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
-
-    const start = formatLocalDate(startDate);
-    const end = formatLocalDate(endDate);
+    // Padded query window, then kept by the local day each row displays as —
+    // see lib/utils/reportDates.ts. Every page is read, not just the first 1000.
+    const period = { startDate, endDate };
+    const { from, to } = paddedBounds(period);
 
     try {
       // Consignment sales need `consignment_id` (migration 023) to find the
@@ -116,20 +116,23 @@ export const DailySalesSummary = ({
           transaction_type
         `;
 
-      const { data: transactions, error } = await supabase
-        .from("transactions")
-        .select(columns)
-        .eq("branch_id", selectedBranchId)
-        // Exclude consignment hand-off transactions (goods on loan, not sales)
-        .in(
-          "transaction_type",
-          channel ? [CHANNEL_TX_TYPE[channel]] : REPORTABLE_SALE_TYPES
+      const transactions = (
+        await fetchAllRows(() =>
+          supabase
+            .from("transactions")
+            .select(columns)
+            .eq("branch_id", selectedBranchId)
+            // Exclude consignment hand-off transactions (goods on loan, not sales)
+            .in(
+              "transaction_type",
+              channel ? [CHANNEL_TX_TYPE[channel]] : REPORTABLE_SALE_TYPES
+            )
+            .gte("created_at", from)
+            .lte("created_at", to)
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
         )
-        .gte("created_at", `${start} 00:00:00`)
-        .lte("created_at", `${end} 23:59:59`)
-        .order("created_at", { ascending: true });
-
-      if (error) throw error;
+      ).filter((t: any) => inLocalRange(t.created_at, period));
 
       // Consignment sales are settled against their consignment, not against
       // the sale row (whose payment_status stays 'Pending' forever), so the
@@ -142,7 +145,7 @@ export const DailySalesSummary = ({
       const dailyMap = new Map<string, any>();
 
       (transactions as any[])?.forEach((tx: any) => {
-        const date = format(parseISO(tx.created_at), "yyyy-MM-dd");
+        const date = localDayKey(tx.created_at);
         if (!dailyMap.has(date)) {
           dailyMap.set(date, {
             date,

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 'use client'
 
+import { parseDbTime } from '@/lib/utils/dbTime'
 import { format } from 'date-fns'
 
 export const InvoicePrint = ({ data }: { data: any }) => {
@@ -93,7 +94,7 @@ export const InvoicePrint = ({ data }: { data: any }) => {
             </p>
             <p style={{ margin: '3px 0' }}>
               <strong>Date:</strong>{' '}
-              {format(new Date(transaction.created_at), 'MMM dd, yyyy')}
+              {format(parseDbTime(transaction.created_at), 'MMM dd, yyyy')}
             </p>
             {transaction.reference_number && (
               <p style={{ margin: '3px 0' }}>

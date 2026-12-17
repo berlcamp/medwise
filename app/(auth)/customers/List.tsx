@@ -1,5 +1,6 @@
 'use client'
 
+import { parseDbTime } from '@/lib/utils/dbTime'
 import { ConfirmationModal } from '@/components/ConfirmationModal'
 import { Button } from '@/components/ui/button'
 import {
@@ -214,7 +215,7 @@ export const List = () => {
                       <p>
                         <strong>Date:</strong>{' '}
                         {tx.created_at &&
-                          format(new Date(tx.created_at), 'MMM dd, yyyy')}
+                          format(parseDbTime(tx.created_at), 'MMM dd, yyyy')}
                       </p>
                     </div>
                     <div className="text-right">

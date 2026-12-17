@@ -2,6 +2,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import Notfoundpage from "@/components/Notfoundpage";
 import { StockBatchDetailsModal } from "@/components/StockBatchDetailsModal";
 import { Button } from "@/components/ui/button";
@@ -177,7 +178,7 @@ export default function Page() {
       // Chart: sales per day
       const chartMap: Record<string, number> = {};
       txData?.forEach((t) => {
-        const day = format(new Date(t.created_at), "yyyy-MM-dd");
+        const day = format(parseDbTime(t.created_at), "yyyy-MM-dd");
         const total = t.transaction_items.reduce((acc, i) => acc + i.total, 0);
         chartMap[day] = (chartMap[day] || 0) + total;
       });

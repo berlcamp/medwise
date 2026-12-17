@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
+import { parseDbTime } from "@/lib/utils/dbTime";
 import { ConfirmationModal } from "@/components/ConfirmationModal";
 import { PaymentHistoryPrint } from "@/components/printables/PaymentHistoryPrint";
 import { Button } from "@/components/ui/button";
@@ -64,11 +65,13 @@ const round2 = (value: number) => Math.round(value * 100) / 100;
 const todayString = () => format(new Date(), "yyyy-MM-dd");
 
 // The collection reports bucket payments by payment_date, so a date needs a
-// time on it. Today keeps the real clock time (what the column defaulted to
-// before); a backdated entry is stamped at noon, which cannot slip into an
-// adjacent day when the value is rendered in another timezone.
+// time on it. Today keeps the real clock time; a backdated entry is stamped at
+// local noon. Both are sent as UTC, which is what the column holds (see
+// lib/utils/dbTime.ts) — Postgres drops the "Z" for this column type.
 const paymentTimestamp = (date: string) =>
-  date === todayString() ? new Date().toISOString() : `${date}T12:00:00`;
+  date === todayString()
+    ? new Date().toISOString()
+    : new Date(`${date}T12:00:00`).toISOString();
 
 // Transaction cheque/GL details used to be JSON-encoded into `remarks`.
 // Migration 021 moved them to real columns, but keep reading the old shape so
@@ -637,7 +640,7 @@ export const ReceivePaymentModal = ({
                             >
                               <td className="p-2 border">
                                 {p.payment_date
-                                  ? new Date(p.payment_date).toLocaleString()
+                                  ? parseDbTime(p.payment_date).toLocaleString()
                                   : "-"}
                               </td>
                               <td className="p-2 border">

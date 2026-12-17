@@ -14,8 +14,14 @@ import {
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { Transaction } from "@/types";
-import { format, parseISO } from "date-fns";
+import { format } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
+import {
+  fetchAllRows,
+  formatDbTime,
+  inLocalRange,
+  paddedBounds,
+} from "@/lib/utils/reportDates";
 import {
   ConsignmentPaymentSummary,
   fetchConsignmentsForSales,
@@ -115,63 +121,61 @@ export default function SalesReport({
 
     setLoading(true);
 
-    // Format dates in local timezone to avoid UTC conversion issues
-    const formatLocalDate = (date: Date) => {
-      const year = date.getFullYear();
-      const month = String(date.getMonth() + 1).padStart(2, "0");
-      const day = String(date.getDate()).padStart(2, "0");
-      return `${year}-${month}-${day}`;
-    };
+    // Padded query window, then kept by the local day each row displays as —
+    // see lib/utils/reportDates.ts. Every page is read, not just the first 1000.
+    const period = { startDate: range[0].startDate, endDate: range[0].endDate };
+    const { from, to } = paddedBounds(period);
 
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
-
-    console.log("start", start);
-    console.log("end", end);
-
-    let query = supabase
-      .from("transactions")
-      .select(
-        `*,
-      transaction_items (*, product:product_id(name))`
-      )
-      .eq("branch_id", selectedBranchId)
-      .gte("created_at", `${start} 00:00:00`)
-      .lte("created_at", `${end} 23:59:59`)
-      .order("created_at", { ascending: false });
-
-    // Channel scoping. Inside a channel tab the type is fixed; otherwise limit
-    // to reportable sale types (consignment hand-offs excluded).
-    if (channel) {
-      query = query.eq("transaction_type", CHANNEL_TX_TYPE[channel]);
-    } else {
-      query = query.in("transaction_type", REPORTABLE_SALE_TYPES);
-      // Manual type dropdown only applies to the standalone (no-channel) view.
-      if (txnType !== "All") {
-        query = query.eq("transaction_type", txnType);
-      }
-    }
-
-    // Apply payment status filter. Consignment sales are never settled on
-    // their own row — the customer pays the whole consignment, and the
-    // collections live in `consignment_payments` — so that channel's status is
-    // resolved from the consignment ledger after the rows come back.
+    // Consignment sales are never settled on their own row — the customer
+    // pays the whole consignment, and the collections live in
+    // `consignment_payments` — so that channel's status is resolved from the
+    // consignment ledger after the rows come back.
     const statusFromLedger = channel === "consignment";
 
-    if (paymentStatus !== "All" && !statusFromLedger) {
-      query = query.eq("payment_status", paymentStatus);
-    }
+    const build = () => {
+      let query = supabase
+        .from("transactions")
+        .select(
+          `*,
+      transaction_items (*, product:product_id(name))`
+        )
+        .eq("branch_id", selectedBranchId)
+        .gte("created_at", from)
+        .lte("created_at", to)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false });
 
-    const { data, error } = await query;
+      // Channel scoping. Inside a channel tab the type is fixed; otherwise
+      // limit to reportable sale types (consignment hand-offs excluded).
+      if (channel) {
+        query = query.eq("transaction_type", CHANNEL_TX_TYPE[channel]);
+      } else {
+        query = query.in("transaction_type", REPORTABLE_SALE_TYPES);
+        // Manual type dropdown only applies to the standalone (no-channel) view.
+        if (txnType !== "All") {
+          query = query.eq("transaction_type", txnType);
+        }
+      }
 
-    if (error) {
+      if (paymentStatus !== "All" && !statusFromLedger) {
+        query = query.eq("payment_status", paymentStatus);
+      }
+      return query;
+    };
+
+    let data: any[] = [];
+    try {
+      data = (await fetchAllRows(build)).filter((t: any) =>
+        inLocalRange(t.created_at, period)
+      );
+    } catch (error) {
       console.error(error);
       toast.error("Failed to load sales data");
       setLoading(false);
       return;
     }
 
-    let transactions = data || [];
+    let transactions = data;
 
     // Resolves the consignment behind each consignment sale, so the table can
     // show what has actually been collected against it.
@@ -224,7 +228,7 @@ export default function SalesReport({
         maximumFractionDigits: 2,
       });
     const fmtDate = (d: any) =>
-      d ? format(parseISO(d), "MMM dd, yyyy HH:mm") : "-";
+      formatDbTime(d, "MMM dd, yyyy HH:mm");
 
     const rows: (string | number)[][] = [];
     reportData.forEach((t) => {
@@ -550,7 +554,7 @@ export default function SalesReport({
                         className="border-b hover:bg-gray-50"
                       >
                         <td className="p-3">
-                          {format(parseISO(t.created_at), "MMM dd, yyyy HH:mm")}
+                          {formatDbTime(t.created_at, "MMM dd, yyyy HH:mm")}
                         </td>
                         <td className="p-3 font-medium">
                           {t.transaction_number}

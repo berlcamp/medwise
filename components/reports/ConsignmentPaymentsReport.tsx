@@ -14,7 +14,8 @@ import {
   fetchConsignmentsForPeriod,
 } from "@/lib/utils/consignmentPayments";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import { format, parseISO } from "date-fns";
+import { format } from "date-fns";
+import { formatDbTime } from "@/lib/utils/reportDates";
 import {
   Banknote,
   Download,
@@ -232,7 +233,7 @@ export const ConsignmentPaymentsReport = () => {
         const c = byId.get(p.consignment_id);
         return [
           p.payment_date
-            ? format(parseISO(p.payment_date), "MMM dd, yyyy")
+            ? formatDbTime(p.payment_date, "MMM dd, yyyy")
             : "-",
           c?.consignment_number || "-",
           c?.customer_name || "-",
@@ -469,7 +470,7 @@ export const ConsignmentPaymentsReport = () => {
                       <tr key={p.id} className="border-b hover:bg-gray-50">
                         <td className="p-3">
                           {p.payment_date
-                            ? format(parseISO(p.payment_date), "MMM dd, yyyy")
+                            ? formatDbTime(p.payment_date, "MMM dd, yyyy")
                             : "-"}
                         </td>
                         <td className="p-3 font-medium">

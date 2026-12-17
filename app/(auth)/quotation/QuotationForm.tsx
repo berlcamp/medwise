@@ -38,6 +38,8 @@ import { Textarea } from '@/components/ui/textarea'
 import { useAppSelector } from '@/lib/redux/hook'
 import { supabase } from '@/lib/supabase/client'
 import { cn, formatMoney } from '@/lib/utils'
+import { todayKey } from '@/lib/utils/dbTime'
+import { addDays, format } from 'date-fns'
 import { Customer, Product } from '@/types'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Calendar, Check, ChevronsUpDown, DollarSign, FileText, Loader2, Package, Plus, Search, ShoppingCart, Trash2, User } from 'lucide-react'
@@ -75,8 +77,8 @@ export default function QuotationForm() {
   const form = useForm<FormType>({
     resolver: zodResolver(FormSchema),
     defaultValues: {
-      quotation_date: new Date().toISOString().split('T')[0],
-      valid_until: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+      quotation_date: todayKey(),
+      valid_until: format(addDays(new Date(), 30), 'yyyy-MM-dd')
     }
   })
 
@@ -270,8 +272,8 @@ export default function QuotationForm() {
       // Clear form and cart
       setCartItems([])
       form.reset({
-        quotation_date: new Date().toISOString().split('T')[0],
-        valid_until: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+        quotation_date: todayKey(),
+        valid_until: format(addDays(new Date(), 30), 'yyyy-MM-dd')
       })
 
     } catch (err: any) {

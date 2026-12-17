@@ -15,7 +15,9 @@ export function ChannelReports({
   channel: ReportChannel;
   canSeeProfit: boolean;
 }) {
-  const [sub, setSub] = useState("sales");
+  // The profit dashboard (KPIs + monthly chart) is the landing view for
+  // anyone allowed to see it.
+  const [sub, setSub] = useState(canSeeProfit ? "profit" : "sales");
 
   // Consignment collections live in their own ledger (`consignment_payments`),
   // keyed to the consignment rather than to a sale transaction, so they need
@@ -25,14 +27,14 @@ export function ChannelReports({
   return (
     <Tabs value={sub} onValueChange={setSub} className="w-full">
       <TabsList className="inline-flex gap-2 h-auto p-1 bg-gray-100">
+        {canSeeProfit && (
+          <TabsTrigger value="profit" className="px-4 py-2">
+            Overview &amp; Profit
+          </TabsTrigger>
+        )}
         <TabsTrigger value="sales" className="px-4 py-2">
           Sales
         </TabsTrigger>
-        {canSeeProfit && (
-          <TabsTrigger value="profit" className="px-4 py-2">
-            Profit
-          </TabsTrigger>
-        )}
         <TabsTrigger value="daily" className="px-4 py-2">
           Daily
         </TabsTrigger>

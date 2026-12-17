@@ -1,5 +1,12 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { supabase } from "@/lib/supabase/client";
+import { parseISO } from "date-fns";
+import { dayKeyBoundsUtc } from "@/lib/utils/dbTime";
+import {
+  fetchAllRows,
+  inLocalRange,
+  paddedBounds,
+} from "@/lib/utils/reportDates";
 
 /**
  * Consignment collections.
@@ -159,21 +166,33 @@ export async function fetchConsignmentCollections(params: {
     consignments: new Map<number, ConsignmentPaymentSummary>(),
   };
 
-  const { data, error } = await supabase
-    .from("consignment_payments")
-    .select(
-      "id, consignment_id, amount, payment_date, payment_method, reference_number, collection_receipt_number, bank_name, cheque_date, billing_agency, beneficiary_name, remarks, created_by"
-    )
-    .gte("payment_date", `${params.start} 00:00:00`)
-    .lte("payment_date", `${params.end} 23:59:59`)
-    .order("payment_date", { ascending: false });
+  // Padded window + local-day filter, matching the other reports (see
+  // lib/utils/reportDates.ts), and every page rather than the first 1000.
+  const period = {
+    startDate: parseISO(params.start),
+    endDate: parseISO(params.end),
+  };
+  const { from, to } = paddedBounds(period);
 
-  if (error) {
+  let rows: ConsignmentPaymentRow[];
+  try {
+    rows = (
+      await fetchAllRows<ConsignmentPaymentRow>(() =>
+        supabase
+          .from("consignment_payments")
+          .select(
+            "id, consignment_id, amount, payment_date, payment_method, reference_number, collection_receipt_number, bank_name, cheque_date, billing_agency, beneficiary_name, remarks, created_by"
+          )
+          .gte("payment_date", from)
+          .lte("payment_date", to)
+          .order("payment_date", { ascending: false })
+          .order("id", { ascending: false })
+      )
+    ).filter((p) => inLocalRange(p.payment_date, period));
+  } catch (error: any) {
     console.error("Failed to load consignment payments:", error);
-    return { ...empty, error: error.message };
+    return { ...empty, error: error?.message || "Failed to load payments" };
   }
-
-  const rows = (data || []) as ConsignmentPaymentRow[];
   const consignments = await fetchConsignmentSummaries(
     rows.map((p) => p.consignment_id)
   );
@@ -205,8 +224,8 @@ export async function fetchConsignmentsForPeriod(params: {
     .from("consignments")
     .select(CONSIGNMENT_SUMMARY_COLUMNS)
     .eq("branch_id", params.branchId)
-    .gte("created_at", `${params.start} 00:00:00`)
-    .lte("created_at", `${params.end} 23:59:59`);
+    .gte("created_at", dayKeyBoundsUtc(params.start, params.end).from)
+    .lte("created_at", dayKeyBoundsUtc(params.start, params.end).to);
 
   if (error) {
     console.error("Failed to load consignments for period:", error);
