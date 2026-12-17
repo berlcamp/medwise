@@ -72,6 +72,7 @@ export const List = () => {
                   const price = Number(item.selling_price) || 0
                   const cost = item.highest_cost
                   const below = price > 0 && cost != null && price < cost
+                  const noCost = Number(item.no_cost_batches) || 0
                   return (
                     <>
                       <span className={below ? 'font-semibold text-red-600' : ''}>
@@ -80,10 +81,19 @@ export const List = () => {
                       {below && (
                         <span
                           className="mt-0.5 flex items-center justify-end gap-1 text-xs text-red-600"
-                          title="The selling price is lower than the highest purchase cost of the stock on hand in this branch."
+                          title="The selling price is lower than the purchase cost of at least one batch in this branch."
                         >
                           <AlertTriangle className="h-3 w-3" aria-hidden />
                           Below cost {formatMoney(cost)}
+                        </span>
+                      )}
+                      {noCost > 0 && (
+                        <span
+                          className="mt-0.5 flex items-center justify-end gap-1 text-xs text-red-600"
+                          title="Batches with no purchase cost count every sale as 100% profit. Enter the cost on Product Stocks."
+                        >
+                          <AlertTriangle className="h-3 w-3" aria-hidden />
+                          {noCost} batch{noCost === 1 ? '' : 'es'} with no cost
                         </span>
                       )}
                     </>

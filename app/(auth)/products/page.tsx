@@ -9,6 +9,7 @@ import { addList } from '@/lib/redux/listSlice'
 import { supabase } from '@/lib/supabase/client'
 import { fetchAllRows } from '@/lib/utils/reportDates'
 import { ProductStock } from '@/types'
+import { ChipGroup } from '@/components/reports/ReportKit'
 import { AlertTriangle } from 'lucide-react'
 import { isAfter, isBefore, isEqual, startOfToday } from 'date-fns'
 import { useEffect, useState } from 'react'
@@ -25,10 +26,13 @@ export default function Page() {
     keyword: '',
     category: ''
   })
-  // Products whose selling price is below the purchase cost of stock on hand
-  // in this branch (same rule as the warning in the product edit form).
-  const [belowCostIds, setBelowCostIds] = useState<number[] | null>(null)
-  const [belowCostOnly, setBelowCostOnly] = useState(false)
+  // Products with at least one batch flagged on the Product Stocks page:
+  // a batch with no purchase cost, or a batch costing more than the price.
+  const [issueIds, setIssueIds] = useState<{
+    missing: number[]
+    below: number[]
+  } | null>(null)
+  const [issue, setIssue] = useState<'all' | 'missing' | 'below'>('all')
 
   const user = useAppSelector((state) => state.user.user)
   const dispatch = useAppDispatch()
@@ -40,38 +44,41 @@ export default function Page() {
   useEffect(() => {
     if (!selectedBranchId) return
     let isMounted = true
-    const loadBelowCost = async () => {
+    const loadIssues = async () => {
       try {
         const rows = await fetchAllRows(() =>
           supabase
             .from('product_stocks')
             .select('id, product_id, purchase_price, product:product_id(selling_price, type)')
+            .eq('inventory_type', 'stock')
             .eq('branch_id', selectedBranchId)
-            .gt('remaining_quantity', 0)
             .order('id', { ascending: true })
         )
-        const ids = new Set<number>()
+        const missing = new Set<number>()
+        const below = new Set<number>()
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         rows.forEach((s: any) => {
+          if (s.product?.type !== 'for sale') return
           const price = Number(s.product?.selling_price) || 0
           const cost = Number(s.purchase_price) || 0
-          if (s.product?.type === 'for sale' && price > 0 && price < cost) {
-            ids.add(s.product_id)
-          }
+          if (cost <= 0) missing.add(s.product_id)
+          else if (price > 0 && price < cost) below.add(s.product_id)
         })
-        if (isMounted) setBelowCostIds(Array.from(ids))
+        if (isMounted)
+          setIssueIds({ missing: Array.from(missing), below: Array.from(below) })
       } catch (err) {
-        console.error('Error checking prices below cost:', err)
+        console.error('Error checking product costs:', err)
       }
     }
-    loadBelowCost()
+    loadIssues()
     return () => {
       isMounted = false
     }
     // Re-checked whenever the list reloads, so a fixed price drops off.
   }, [selectedBranchId, page, filter])
 
-  const belowFilterKey = belowCostOnly ? (belowCostIds ?? []).join(',') : ''
+  const issueKey =
+    issue === 'all' ? '' : `${issue}:${(issueIds?.[issue] ?? []).join(',')}`
 
   useEffect(() => {
     let isMounted = true
@@ -85,13 +92,14 @@ export default function Page() {
         .select(
           `
   *,
-  product_stocks:product_stocks (branch_id,remaining_quantity, type,expiration_date,purchase_price)
+  product_stocks:product_stocks (branch_id,remaining_quantity, type,expiration_date,purchase_price,inventory_type)
 `,
           { count: 'exact' }
         )
         .eq('type', 'for sale')
-      if (belowCostOnly) {
-        query = query.in('id', belowCostIds?.length ? belowCostIds : [-1])
+      if (issue !== 'all') {
+        const ids = issueIds?.[issue] ?? []
+        query = query.in('id', ids.length ? ids : [-1])
       }
       const { data, count, error } = await query
         // .eq('branch_id', selectedBranchId)
@@ -148,15 +156,17 @@ export default function Page() {
             0
           )
 
-          // Highest purchase cost of the stock on hand in this branch.
-          const onHandCosts = stocks
+          // Same batches as the Product Stocks page checks.
+          const branchCosts = stocks
             .filter(
-              (s) => s.branch_id === selectedBranchId && s.remaining_quantity > 0
+              (s) =>
+                s.branch_id === selectedBranchId && s.inventory_type === 'stock'
             )
             .map((s) => Number(s.purchase_price) || 0)
-          const highest_cost = onHandCosts.length ? Math.max(...onHandCosts) : null
+          const highest_cost = branchCosts.length ? Math.max(...branchCosts) : null
+          const no_cost_batches = branchCosts.filter((c) => c <= 0).length
 
-          return { ...p, stock_qty, total_expired, highest_cost }
+          return { ...p, stock_qty, total_expired, highest_cost, no_cost_batches }
         })
         console.log('formatted', formatted)
         dispatch(addList(formatted || []))
@@ -172,10 +182,10 @@ export default function Page() {
     return () => {
       isMounted = false
     }
-    // belowCostIds is read through belowFilterKey, which only changes when
+    // issueIds is read through issueKey, which only changes when
     // the filter is on and the set of ids actually changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page, filter, dispatch, selectedBranchId, belowCostOnly, belowFilterKey])
+  }, [page, filter, dispatch, selectedBranchId, issue, issueKey])
 
   if (user?.type === 'user' || user?.type === 'cashier') {
     return <Notfoundpage />
@@ -197,35 +207,32 @@ export default function Page() {
         )}
       </div>
       <Filter filter={filter} setFilter={setFilter} />
-      {(belowCostOnly || (belowCostIds?.length ?? 0) > 0) && (
+      {issueIds && (issue !== 'all' || issueIds.missing.length + issueIds.below.length > 0) && (
         <div
           role="status"
-          className="mb-4 flex flex-col gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 sm:flex-row sm:items-center"
+          className="mb-4 flex flex-col gap-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 lg:flex-row lg:items-center"
         >
-          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" aria-hidden />
+          <AlertTriangle className="hidden h-4 w-4 shrink-0 text-amber-600 lg:block" aria-hidden />
           <p className="flex-1">
-            {belowCostIds?.length ? (
-              <>
-                <strong>{belowCostIds.length}</strong> product
-                {belowCostIds.length === 1 ? ' is' : 's are'} priced below the
-                purchase cost of the stock on hand. Every unit sold at that price
-                loses money.
-              </>
-            ) : (
-              'No products are priced below the cost of their stock on hand.'
-            )}
+            <strong>{issueIds.missing.length}</strong> product
+            {issueIds.missing.length === 1 ? ' has' : 's have'} a batch with no
+            purchase cost and <strong>{issueIds.below.length}</strong> product
+            {issueIds.below.length === 1 ? ' is' : 's are'} priced below the cost of
+            one of their batches. See Product Stocks for the batches.
           </p>
-          <Button
-            size="xs"
-            variant="outline"
-            className="bg-white"
-            onClick={() => {
-              setBelowCostOnly((v) => !v)
+          <ChipGroup
+            label="Show products"
+            value={issue}
+            onChange={(v) => {
+              setIssue(v)
               setPage(1)
             }}
-          >
-            {belowCostOnly ? 'Show all products' : 'Show only these'}
-          </Button>
+            options={[
+              { value: 'all', label: 'All products' },
+              { value: 'missing', label: 'No cost', hint: String(issueIds.missing.length) },
+              { value: 'below', label: 'Price below cost', hint: String(issueIds.below.length) }
+            ]}
+          />
         </div>
       )}
       <div className="app__content">

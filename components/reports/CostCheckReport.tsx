@@ -38,17 +38,19 @@ import {
  * the cost from the batch.
  */
 
-type Issue = "missing" | "below";
+type Issue = "missing" | "below" | "soldBelow";
 type Filter = "all" | Issue;
 
 const ISSUE_LABEL: Record<Issue, string> = {
   missing: "No cost",
   below: "Price below cost",
+  soldBelow: "Sold below cost",
 };
 
 const ISSUE_STYLE: Record<Issue, string> = {
   missing: "bg-red-50 text-red-700 ring-red-600/20",
   below: "bg-amber-50 text-amber-800 ring-amber-600/20",
+  soldBelow: "bg-gray-100 text-gray-800 ring-gray-500/30",
 };
 
 interface Row {
@@ -65,7 +67,7 @@ interface Row {
   /** Money lost on sales below cost: (cost − sold price) × units. */
   lossAmount: number;
   remaining: number;
-  issue: Issue;
+  issues: Issue[];
   search: string;
 }
 
@@ -94,6 +96,7 @@ export function CostCheckReport() {
           supabase
             .from("product_stocks")
             .select("*, product:product_id(*)")
+            .eq("inventory_type", "stock")
             .eq("branch_id", selectedBranchId)
             .order("id", { ascending: true })
         ),
@@ -135,19 +138,21 @@ export function CostCheckReport() {
     raw.stocks.forEach((s: any) => {
       const sale = raw.sold.get(s.id);
       const remaining = num(s.remaining_quantity);
-      // Batches never sold and with nothing left cannot affect any report.
-      if (!sale && remaining <= 0) return;
 
       const cost = num(s.purchase_price);
       const list = num(s.product?.selling_price);
       const listPrice = list > 0 ? list : null;
       const soldPrice = sale && sale.qty > 0 && sale.sales > 0 ? sale.sales / sale.qty : null;
 
-      let issue: Issue | null = null;
-      if (cost <= 0) issue = "missing";
-      else if ((listPrice !== null && listPrice < cost) || (soldPrice !== null && soldPrice < cost))
-        issue = "below";
-      if (!issue) return;
+      // Same rules as the Product Stocks page ("No cost", "Price below cost"),
+      // plus batches that actually sold below their cost.
+      const issues: Issue[] = [];
+      if (cost <= 0) issues.push("missing");
+      else {
+        if (listPrice !== null && listPrice < cost) issues.push("below");
+        if (soldPrice !== null && soldPrice < cost) issues.push("soldBelow");
+      }
+      if (!issues.length) return;
 
       const name: string = (s.product?.name || "-").trim();
       out.push({
@@ -161,9 +166,9 @@ export function CostCheckReport() {
         soldQty: sale?.qty ?? 0,
         sales: sale?.sales ?? 0,
         lossAmount:
-          issue === "below" && soldPrice !== null && soldPrice < cost ? (cost - soldPrice) * (sale?.qty ?? 0) : 0,
+          issues.includes("soldBelow") && soldPrice !== null ? (cost - soldPrice) * (sale?.qty ?? 0) : 0,
         remaining,
-        issue,
+        issues,
         search: `${name} ${s.batch_no ?? ""}`.toLowerCase(),
       });
     });
@@ -178,21 +183,22 @@ export function CostCheckReport() {
   }, [rows, deferredQuery]);
 
   const visible = useMemo(
-    () => (filter === "all" ? searched : searched.filter((r) => r.issue === filter)),
+    () => (filter === "all" ? searched : searched.filter((r) => r.issues.includes(filter))),
     [searched, filter]
   );
 
   const k = useMemo(() => {
-    const missing = searched.filter((r) => r.issue === "missing");
-    const below = searched.filter((r) => r.issue === "below");
+    const missing = searched.filter((r) => r.issues.includes("missing"));
+    const below = searched.filter((r) => r.issues.includes("below"));
+    const soldBelow = searched.filter((r) => r.issues.includes("soldBelow"));
     return {
       missingCount: missing.length,
       missingSales: missing.reduce((s, r) => s + r.sales, 0),
       missingInStock: missing.filter((r) => r.remaining > 0).length,
       missingUnits: missing.reduce((s, r) => s + r.remaining, 0),
       belowCount: below.length,
-      lossAmount: below.reduce((s, r) => s + r.lossAmount, 0),
-      lossCount: below.filter((r) => r.lossAmount > 0).length,
+      lossAmount: soldBelow.reduce((s, r) => s + r.lossAmount, 0),
+      lossCount: soldBelow.length,
     };
   }, [searched]);
 
@@ -200,6 +206,7 @@ export function CostCheckReport() {
     { value: "all" as Filter, label: "All", hint: searched.length.toLocaleString() },
     { value: "missing" as Filter, label: "No cost", hint: k.missingCount.toLocaleString() },
     { value: "below" as Filter, label: "Price below cost", hint: k.belowCount.toLocaleString() },
+    { value: "soldBelow" as Filter, label: "Sold below cost", hint: k.lossCount.toLocaleString() },
   ];
 
   const kpis: Kpi[] = [
@@ -222,16 +229,16 @@ export function CostCheckReport() {
     {
       label: "Price below cost",
       value: k.belowCount.toLocaleString(),
-      sub: "list or sold price lower than cost",
-      help: "Batches whose purchase cost is higher than the product's list price or the average price the batch sold at.",
+      sub: "product's list price is lower than the batch cost",
+      help: "Batches whose purchase cost is higher than the product's current list price. Same count as the Product Stocks page.",
       icon: TrendingDown,
       tone: "bg-amber-50 text-amber-600",
     },
     {
-      label: "Lost on those sales",
+      label: "Lost on sales below cost",
       value: peso(k.lossAmount),
       sub: `${k.lossCount.toLocaleString()} batch${k.lossCount === 1 ? "" : "es"} sold below cost`,
-      help: "(Cost − average sold price) × units sold, for batches sold below their cost.",
+      help: "(Cost − average sold price) × units sold, for batches whose sales were below their cost (Sold below cost).",
       icon: Coins,
       tone: "bg-gray-100 text-gray-700",
     },
@@ -249,12 +256,12 @@ export function CostCheckReport() {
     exportReportPdf({
       title: "Cost check",
       fileName: "Cost_Check",
-      meta: ["Batches with no purchase cost, or a selling price below the purchase cost.", ...filterNote],
+      meta: ["Batches with no purchase cost, a list price below the purchase cost, or sales below the purchase cost.", ...filterNote],
       summary: [
         { label: "Sales with no cost", value: money(k.missingSales) },
         { label: "No-cost batches in stock", value: String(k.missingInStock) },
         { label: "Price below cost", value: String(k.belowCount) },
-        { label: "Lost on those sales", value: money(k.lossAmount) },
+        { label: "Lost on sales below cost", value: money(k.lossAmount) },
       ],
       columns: ["Product", "Batch", "Received", "Cost", "List price", "Avg sold price", "Sold", "Sales", "Left", "Issue"],
       numericColumns: [3, 4, 5, 6, 7, 8],
@@ -268,7 +275,7 @@ export function CostCheckReport() {
         r.soldQty.toLocaleString(),
         money(r.sales),
         r.remaining.toLocaleString(),
-        ISSUE_LABEL[r.issue],
+        r.issues.map((i) => ISSUE_LABEL[i]).join(", "),
       ]),
     });
 
@@ -289,7 +296,7 @@ export function CostCheckReport() {
             r.sales,
             r.lossAmount,
             r.remaining,
-            ISSUE_LABEL[r.issue],
+            r.issues.map((i) => ISSUE_LABEL[i]).join(", "),
             r.stock.id,
           ]),
         ],
@@ -306,7 +313,7 @@ export function CostCheckReport() {
     <div className="space-y-6">
       <ReportHeader
         title="Cost check"
-        subtitle="Batches with no purchase cost, or a selling price below the purchase cost. All sales to date for this branch."
+        subtitle="Every batch in this branch with no purchase cost, a list price below its cost, or sales below its cost."
         loading={loading}
         canExport={visible.length > 0}
         onRefresh={load}
@@ -405,14 +412,19 @@ export function CostCheckReport() {
                         <td className="whitespace-nowrap p-3 text-right font-medium">{r.sales ? peso(r.sales) : "—"}</td>
                         <td className="p-3 text-right">{r.remaining ? r.remaining.toLocaleString() : "—"}</td>
                         <td className="p-3">
-                          <span
-                            className={cn(
-                              "inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
-                              ISSUE_STYLE[r.issue]
-                            )}
-                          >
-                            {ISSUE_LABEL[r.issue]}
-                          </span>
+                          <div className="flex flex-wrap gap-1">
+                            {r.issues.map((i) => (
+                              <span
+                                key={i}
+                                className={cn(
+                                  "inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset",
+                                  ISSUE_STYLE[i]
+                                )}
+                              >
+                                {ISSUE_LABEL[i]}
+                              </span>
+                            ))}
+                          </div>
                         </td>
                       </tr>
                     ))}
