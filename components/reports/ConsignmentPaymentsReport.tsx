@@ -2,9 +2,6 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { DateRangePicker } from "react-date-range";
-import "react-date-range/dist/styles.css";
-import "react-date-range/dist/theme/default.css";
 
 import { useAppSelector } from "@/lib/redux/hook";
 import {
@@ -15,26 +12,24 @@ import {
 } from "@/lib/utils/consignmentPayments";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
 import { format } from "date-fns";
-import { formatDbTime } from "@/lib/utils/reportDates";
+import {
+  formatDbTime,
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import {
   Banknote,
-  Download,
   Loader2,
-  RefreshCw,
   Receipt,
   Wallet,
 } from "lucide-react";
 import toast from "react-hot-toast";
-import { Button } from "../ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
 import { CardInfo } from "./CardInfo";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { ChipGroup, FilterLabel, FilterRow, ReportHeader } from "./ReportKit";
 
 const MONTHS = [
   "Jan",
@@ -88,15 +83,9 @@ export const ConsignmentPaymentsReport = () => {
     (state) => state.branch.selectedBranchId
   );
 
-  const [range, setRange] = useState([
-    {
-      startDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-      endDate: new Date(),
-      key: "selection",
-    },
-  ]);
-  const [mode, setMode] = useState("monthly"); // daily / weekly / monthly / custom
-  const [status, setStatus] = useState("All"); // All / Paid / Partial / Unpaid
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
+  const [status, setStatus] = useState("All");
 
   const [loading, setLoading] = useState(false);
   const [payments, setPayments] = useState<ConsignmentPaymentRow[]>([]);
@@ -107,25 +96,6 @@ export const ConsignmentPaymentsReport = () => {
     new Map()
   );
 
-  // 🚀 Auto-update date range on mode change
-  useEffect(() => {
-    const today = new Date();
-    let start: Date = new Date();
-    const end: Date = today;
-
-    if (mode === "daily") start = today;
-    if (mode === "weekly") {
-      const weekStart = new Date();
-      weekStart.setDate(today.getDate() - 6);
-      start = weekStart;
-    }
-    if (mode === "monthly")
-      start = new Date(today.getFullYear(), today.getMonth(), 1);
-
-    if (mode !== "custom")
-      setRange([{ startDate: start, endDate: end, key: "selection" }]);
-  }, [mode]);
-
   const loadReport = async () => {
     if (!selectedBranchId) {
       toast.error("Please select a branch");
@@ -134,8 +104,8 @@ export const ConsignmentPaymentsReport = () => {
 
     setLoading(true);
 
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
+    const start = formatLocalDate(range.startDate);
+    const end = formatLocalDate(range.endDate);
 
     const collections = await fetchConsignmentCollections({
       branchId: selectedBranchId,
@@ -167,7 +137,7 @@ export const ConsignmentPaymentsReport = () => {
   useEffect(() => {
     if (selectedBranchId) loadReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, range, selectedBranchId]);
+  }, [preset, range, selectedBranchId]);
 
   // The status filter scopes both tables: the payments listed are the ones made
   // against the consignments shown.
@@ -200,8 +170,8 @@ export const ConsignmentPaymentsReport = () => {
     if (!visiblePayments.length && !visibleConsignments.length) return;
 
     const meta = [
-      `Period: ${format(range[0].startDate, "MMM dd, yyyy")} - ${format(
-        range[0].endDate,
+      `Period: ${format(range.startDate, "MMM dd, yyyy")} - ${format(
+        range.endDate,
         "MMM dd, yyyy"
       )}`,
       `Status: ${status}`,
@@ -250,99 +220,45 @@ export const ConsignmentPaymentsReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Date Range
-              </label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="h-10">
-                  <SelectValue placeholder="Select date range" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="daily">Today</SelectItem>
-                  <SelectItem value="weekly">This Week</SelectItem>
-                  <SelectItem value="monthly">This Month</SelectItem>
-                  <SelectItem value="custom">Custom Range</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Payment Status
-              </label>
-              <Select value={status} onValueChange={setStatus}>
-                <SelectTrigger className="h-10">
-                  <SelectValue placeholder="Select status" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="All">All Status</SelectItem>
-                  <SelectItem value="Paid">Paid</SelectItem>
-                  <SelectItem value="Partial">Partial</SelectItem>
-                  <SelectItem value="Unpaid">Unpaid</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+      <ReportHeader
+        title="Consignment payments"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={visiblePayments.length > 0 || visibleConsignments.length > 0}
+        onRefresh={loadReport}
+        onPdf={downloadPdf}
+      >
+        <FilterRow>
+          <div>
+            <FilterLabel>Period</FilterLabel>
+            <ReportPeriodPicker
+              preset={preset}
+              range={range}
+              presets={["today", "this_week", "this_month", "last_month", "ytd"]}
+              onChange={(p, r) => {
+                setPreset(p);
+                setRange(r);
+              }}
+            />
           </div>
-
-          <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t">
-            <div className="flex gap-2">
-              <Button
-                onClick={loadReport}
-                variant="blue"
-                size="sm"
-                disabled={loading || !selectedBranchId}
-                className="flex-1 sm:flex-initial"
-              >
-                {loading ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                )}
-                Generate
-              </Button>
-              {(visiblePayments.length > 0 ||
-                visibleConsignments.length > 0) && (
-                <Button onClick={downloadPdf} variant="green" size="sm">
-                  <Download className="h-4 w-4 mr-2" />
-                  Export
-                </Button>
-              )}
-            </div>
+          <div>
+            <FilterLabel>Consignment status</FilterLabel>
+            <ChipGroup
+              label="Consignment status"
+              value={status}
+              onChange={setStatus}
+              options={[
+                { value: "All", label: "All", hint: String(consignments.length) },
+                ...["Unpaid", "Partial", "Paid"].map((s) => ({
+                  value: s,
+                  label: s,
+                  hint: String(consignments.filter((c) => c.status === s).length),
+                })),
+              ]}
+            />
           </div>
-
-          {mode === "custom" && (
-            <div className="mt-2 pt-4 border-t">
-              <label className="text-sm font-medium text-gray-700 mb-3 block">
-                Select Custom Date Range
-              </label>
-              <div className="flex justify-center">
-                <DateRangePicker
-                  onChange={(item) =>
-                    setRange([
-                      {
-                        startDate: item.selection.startDate ?? new Date(),
-                        endDate: item.selection.endDate ?? new Date(),
-                        key: "selection",
-                      },
-                    ])
-                  }
-                  moveRangeOnFirstSelection={false}
-                  ranges={range}
-                />
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        </FilterRow>
+      </ReportHeader>
 
       {/* SUMMARY CARDS */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">

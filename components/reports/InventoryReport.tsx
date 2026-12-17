@@ -1,23 +1,15 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { differenceInDays, format, isBefore, parseISO } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import { Download, Loader2, Search } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
-import { Button } from "../ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
+import { FilterLabel, FilterRow, PillSelect, ReportHeader, SearchBox } from "./ReportKit";
 
 interface StockRow {
   product_id: number;
@@ -55,7 +47,7 @@ export default function InventoryReport() {
         "Nearest Expiry",
       ],
       numericColumns: [2],
-      rows: data.map((i) => [
+      rows: filtered.map((i) => [
         i.name,
         i.category,
         i.stock_on_hand,
@@ -172,66 +164,40 @@ export default function InventoryReport() {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Category
-              </label>
-              <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="All Categories"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="all" className="truncate">
-                    All Categories
-                  </SelectItem>
-                  {categories.map((c) => (
-                    <SelectItem key={c} value={c} className="truncate">
-                      {c}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Search
-              </label>
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-                <Input
-                  placeholder="Search product or category..."
-                  className="pl-10 h-10"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
-              </div>
-            </div>
+      <ReportHeader
+        title="Inventory"
+        subtitle="Stock on hand in this branch, as of now."
+        loading={loading}
+        canExport={filtered.length > 0}
+        onRefresh={loadInventory}
+        onPdf={downloadPdf}
+      >
+        <FilterRow>
+          <div>
+            <FilterLabel>Category</FilterLabel>
+            <PillSelect
+              label="Category"
+              value={categoryFilter}
+              onChange={setCategoryFilter}
+              options={[
+                { value: "all", label: "All categories" },
+                ...categories.map((c) => ({ value: c, label: c })),
+              ]}
+            />
           </div>
-        </CardContent>
-      </Card>
+          <SearchBox
+            id="inventory-search"
+            value={search}
+            onChange={setSearch}
+            placeholder="Search product or category"
+          />
+        </FilterRow>
+      </ReportHeader>
 
       {/* TABLE */}
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader>
           <CardTitle className="text-lg">Inventory Report</CardTitle>
-          {filtered.length > 0 && (
-            <Button onClick={downloadPdf} variant="green" size="sm">
-              <Download className="h-4 w-4 mr-2" />
-              Export PDF
-            </Button>
-          )}
         </CardHeader>
         <CardContent>
           {loading ? (

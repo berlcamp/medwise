@@ -8,6 +8,14 @@
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import {
@@ -21,6 +29,8 @@ import {
   Loader2,
   type LucideIcon,
   RefreshCw,
+  Search,
+  X,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { CardInfo } from "./CardInfo";
@@ -57,7 +67,8 @@ export function ReportHeader({
   canExport: boolean;
   onRefresh: () => void;
   onPdf: () => void;
-  onExcel: () => void;
+  /** Leave out for reports that only export PDF. */
+  onExcel?: () => void;
   children?: ReactNode;
 }) {
   return (
@@ -92,15 +103,17 @@ export function ReportHeader({
               <FileText className="h-4 w-4" />
               Download PDF
             </Button>
-            <Button
-              variant="green"
-              size="sm"
-              onClick={onExcel}
-              disabled={loading || !canExport}
-            >
-              <FileSpreadsheet className="h-4 w-4" />
-              Download Excel
-            </Button>
+            {onExcel && (
+              <Button
+                variant="green"
+                size="sm"
+                onClick={onExcel}
+                disabled={loading || !canExport}
+              >
+                <FileSpreadsheet className="h-4 w-4" />
+                Download Excel
+              </Button>
+            )}
           </div>
         </div>
         {children}
@@ -341,3 +354,97 @@ export const ShowMore = ({
       </Button>
     </div>
   ) : null;
+
+// ---------------------------------------------------------------------------
+// Search box (labelled for screen readers, with a clear button)
+// ---------------------------------------------------------------------------
+
+export function SearchBox({
+  id,
+  value,
+  onChange,
+  placeholder,
+  className,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+  className?: string;
+}) {
+  return (
+    <div className={cn("relative w-full lg:w-80", className)}>
+      <label htmlFor={id} className="sr-only">
+        {placeholder}
+      </label>
+      <Search
+        className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+        aria-hidden
+      />
+      <Input
+        id={id}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className="h-9 pl-9 pr-9"
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange("")}
+          aria-label="Clear search"
+          className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One row of filters under the report title: left group + right-aligned search. */
+export const FilterRow = ({ children }: { children: ReactNode }) => (
+  <div className="flex flex-col gap-4 lg:flex-row lg:flex-wrap lg:items-end lg:justify-between">
+    {children}
+  </div>
+);
+
+// ---------------------------------------------------------------------------
+// Pill dropdown — for filters with too many options for chips (> ~6)
+// ---------------------------------------------------------------------------
+
+export function PillSelect({
+  label,
+  value,
+  onChange,
+  options,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string }[];
+}) {
+  const active = value !== options[0]?.value;
+  return (
+    <Select value={value} onValueChange={onChange}>
+      <SelectTrigger
+        aria-label={label}
+        className={cn(
+          "h-9 w-auto min-w-44 gap-2 rounded-full px-4 text-sm font-medium shadow-none",
+          active
+            ? "border-blue-600 bg-blue-600 text-white hover:bg-blue-700 [&_svg]:!text-white"
+            : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50"
+        )}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}

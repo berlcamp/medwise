@@ -1,63 +1,40 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { dayKeyBoundsUtc, fetchAllResult } from "@/lib/utils/reportDates";
-import { Button } from "@/components/ui/button";
+import {
+  dayKeyBoundsUtc,
+  fetchAllResult,
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
-import {
-  endOfMonth,
-  endOfWeek,
-  format,
-  startOfMonth,
-  startOfWeek,
-} from "date-fns";
+import { format } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import {
-  CreditCard,
-  DollarSign,
-  Download,
-  Loader2,
-  RefreshCw,
-} from "lucide-react";
+import { CreditCard, DollarSign, Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { CardInfo } from "./CardInfo";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { FilterLabel, ReportHeader } from "./ReportKit";
 
 export const PaymentMethodReport = () => {
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
   );
   const [loading, setLoading] = useState(false);
-  const [dateRange, setDateRange] = useState("month");
-  const [startDate, setStartDate] = useState(startOfMonth(new Date()));
-  const [endDate, setEndDate] = useState(endOfMonth(new Date()));
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
+  const { startDate, endDate } = range;
   const [reportData, setReportData] = useState<any[]>([]);
   const [summary, setSummary] = useState({
     totalSales: 0,
     totalTransactions: 0,
   });
-
-  // Update date range
-  useEffect(() => {
-    const today = new Date();
-    if (dateRange === "week") {
-      setStartDate(startOfWeek(today, { weekStartsOn: 1 }));
-      setEndDate(endOfWeek(today, { weekStartsOn: 1 }));
-    } else if (dateRange === "month") {
-      setStartDate(startOfMonth(today));
-      setEndDate(endOfMonth(today));
-    }
-  }, [dateRange]);
 
   const fetchData = async () => {
     if (!selectedBranchId) {
@@ -195,63 +172,27 @@ export const PaymentMethodReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Period
-              </label>
-              <Select value={dateRange} onValueChange={setDateRange}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="Select period"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="week" className="truncate">
-                    This Week
-                  </SelectItem>
-                  <SelectItem value="month" className="truncate">
-                    This Month
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5 flex flex-col justify-end">
-              <div className="flex gap-2">
-                <Button
-                  onClick={fetchData}
-                  variant="blue"
-                  size="sm"
-                  disabled={loading}
-                  className="flex-1 md:flex-initial"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                  )}
-                  Generate
-                </Button>
-                {reportData.length > 0 && (
-                  <Button onClick={exportPdf} variant="green" size="sm">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+      <ReportHeader
+        title="Payment methods"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={reportData.length > 0}
+        onRefresh={fetchData}
+        onPdf={exportPdf}
+      >
+        <div>
+          <FilterLabel>Period</FilterLabel>
+          <ReportPeriodPicker
+            preset={preset}
+            range={range}
+            presets={["this_week", "this_month", "last_month", "this_quarter", "ytd"]}
+            onChange={(p, r) => {
+              setPreset(p);
+              setRange(r);
+            }}
+          />
+        </div>
+      </ReportHeader>
 
       {/* SUMMARY */}
       {reportData.length > 0 && (

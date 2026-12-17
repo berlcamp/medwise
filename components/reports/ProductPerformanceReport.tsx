@@ -1,36 +1,39 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { dayKeyBoundsUtc, fetchAllResult } from "@/lib/utils/reportDates";
-import { Button } from "@/components/ui/button";
+import {
+  dayKeyBoundsUtc,
+  fetchAllResult,
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
-import { endOfMonth, format, startOfMonth } from "date-fns";
+import { format } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import { Download, Loader2, RefreshCw, Search } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import { Input } from "../ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { ChipGroup, FilterLabel, FilterRow, ReportHeader, SearchBox } from "./ReportKit";
+
+type SortBy = "revenue" | "quantity" | "transactions";
 
 export const ProductPerformanceReport = () => {
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
   );
   const [loading, setLoading] = useState(false);
-  const [startDate, setStartDate] = useState(startOfMonth(new Date()));
-  const [endDate, setEndDate] = useState(endOfMonth(new Date()));
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
+  const { startDate, endDate } = range;
   const [reportData, setReportData] = useState<any[]>([]);
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState("revenue"); // revenue, quantity, transactions
+  const [sortBy, setSortBy] = useState<SortBy>("revenue");
 
   const fetchData = async () => {
     if (!selectedBranchId) {
@@ -180,97 +183,48 @@ export const ProductPerformanceReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Start Date
-              </label>
-              <Input
-                type="date"
-                className="h-10 w-full"
-                value={format(startDate, "yyyy-MM-dd")}
-                onChange={(e) => setStartDate(new Date(e.target.value))}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                End Date
-              </label>
-              <Input
-                type="date"
-                className="h-10 w-full"
-                value={format(endDate, "yyyy-MM-dd")}
-                onChange={(e) => setEndDate(new Date(e.target.value))}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Sort By
-              </label>
-              <Select value={sortBy} onValueChange={setSortBy}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue placeholder="Select sort" className="truncate" />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="revenue" className="truncate">
-                    Revenue
-                  </SelectItem>
-                  <SelectItem value="quantity" className="truncate">
-                    Quantity
-                  </SelectItem>
-                  <SelectItem value="transactions" className="truncate">
-                    Transactions
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+      <ReportHeader
+        title="Product performance"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={filteredData.length > 0}
+        onRefresh={fetchData}
+        onPdf={exportPdf}
+      >
+        <div>
+          <FilterLabel>Period</FilterLabel>
+          <ReportPeriodPicker
+            preset={preset}
+            range={range}
+            presets={["this_month", "last_month", "this_quarter", "ytd"]}
+            onChange={(p, r) => {
+              setPreset(p);
+              setRange(r);
+            }}
+          />
+        </div>
+        <FilterRow>
+          <div>
+            <FilterLabel>Sort by</FilterLabel>
+            <ChipGroup<SortBy>
+              label="Sort by"
+              value={sortBy}
+              onChange={setSortBy}
+              options={[
+                { value: "revenue", label: "Revenue" },
+                { value: "quantity", label: "Quantity" },
+                { value: "transactions", label: "Transactions" },
+              ]}
+            />
           </div>
-
-          {/* Actions and Search Row */}
-          <div className="flex flex-col sm:flex-row gap-4 pt-2 border-t">
-            <div className="flex gap-2 flex-1">
-              <Button
-                onClick={fetchData}
-                variant="blue"
-                size="sm"
-                disabled={loading}
-                className="flex-1 sm:flex-initial"
-              >
-                {loading ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                )}
-                Generate
-              </Button>
-              {filteredData.length > 0 && (
-                <Button onClick={exportPdf} variant="green" size="sm">
-                  <Download className="h-4 w-4 mr-2" />
-                  Export
-                </Button>
-              )}
-            </div>
-            <div className="relative flex-1 sm:max-w-xs">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-              <Input
-                placeholder="Search product or category..."
-                className="pl-10 h-10"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          <SearchBox
+            id="product-performance-search"
+            value={search}
+            onChange={setSearch}
+            placeholder="Search product or category"
+          />
+        </FilterRow>
+      </ReportHeader>
 
       {/* REPORT TABLE */}
       <Card>

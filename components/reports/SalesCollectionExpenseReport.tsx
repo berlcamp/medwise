@@ -2,7 +2,15 @@
 "use client";
 
 import { dayKeyBoundsUtc, parseDbTime } from "@/lib/utils/dbTime";
-import { chunk, fetchAllResult, fetchAllRows } from "@/lib/utils/reportDates";
+import {
+  chunk,
+  fetchAllResult,
+  fetchAllRows,
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
@@ -14,22 +22,14 @@ import {
   parseISO,
   startOfMonth,
   startOfWeek,
-  startOfYear,
-  subMonths,
 } from "date-fns";
 import {
   Banknote,
-  Download,
-  Loader2,
-  RefreshCw,
   Scale,
   TrendingDown,
   TrendingUp,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { DateRangePicker } from "react-date-range";
-import "react-date-range/dist/styles.css";
-import "react-date-range/dist/theme/default.css";
 import toast from "react-hot-toast";
 import {
   Bar,
@@ -41,16 +41,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Button } from "../ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
 import { CardInfo } from "./CardInfo";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { ChipGroup, FilterLabel, FilterRow, ReportHeader } from "./ReportKit";
 
 const money = (n: any) =>
   Number(n || 0).toLocaleString("en-US", {
@@ -126,15 +120,8 @@ export const SalesCollectionExpenseReport = () => {
     (state) => state.branch.selectedBranchId
   );
 
-  const today = new Date();
-  const [range, setRange] = useState([
-    {
-      startDate: startOfMonth(today),
-      endDate: today,
-      key: "selection",
-    },
-  ]);
-  const [mode, setMode] = useState("monthly"); // monthly / quarter / yearly / custom
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
   const [groupBy, setGroupBy] = useState<GroupBy>("day");
 
   const [loading, setLoading] = useState(false);
@@ -148,28 +135,13 @@ export const SalesCollectionExpenseReport = () => {
     collectionRate: 0,
   });
 
-  // 🚀 Auto-update date range on mode change
-  useEffect(() => {
-    const now = new Date();
-    let start: Date = startOfMonth(now);
-    const end: Date = now;
-
-    if (mode === "monthly") {
-      start = startOfMonth(now);
-      setGroupBy("day");
-    }
-    if (mode === "quarter") {
-      start = startOfMonth(subMonths(now, 2));
-      setGroupBy("week");
-    }
-    if (mode === "yearly") {
-      start = startOfYear(now);
-      setGroupBy("month");
-    }
-
-    if (mode !== "custom")
-      setRange([{ startDate: start, endDate: end, key: "selection" }]);
-  }, [mode]);
+  // Pick a sensible grouping for each period; it can still be changed.
+  const changePeriod = (p: PeriodPreset, r: DateRange) => {
+    setPreset(p);
+    setRange(r);
+    const days = Math.round((r.endDate.getTime() - r.startDate.getTime()) / 86_400_000);
+    setGroupBy(days <= 45 ? "day" : days <= 120 ? "week" : "month");
+  };
 
   const loadReport = async () => {
     if (!selectedBranchId) {
@@ -179,8 +151,8 @@ export const SalesCollectionExpenseReport = () => {
 
     setLoading(true);
 
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
+    const start = formatLocalDate(range.startDate);
+    const end = formatLocalDate(range.endDate);
     // Exact UTC bounds for the local days — see lib/utils/dbTime.ts.
     const { from: utcFrom, to: utcTo } = dayKeyBoundsUtc(start, end);
 
@@ -363,8 +335,8 @@ export const SalesCollectionExpenseReport = () => {
       title: "Sales vs Collection vs Expenses",
       fileName: "Sales_Collection_Expenses",
       meta: [
-        `Period: ${format(range[0].startDate, "MMM dd, yyyy")} - ${format(
-          range[0].endDate,
+        `Period: ${format(range.startDate, "MMM dd, yyyy")} - ${format(
+          range.endDate,
           "MMM dd, yyyy"
         )}`,
         `Grouped: ${groupLabel}`,
@@ -419,7 +391,7 @@ export const SalesCollectionExpenseReport = () => {
       loadReport();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, range, groupBy, selectedBranchId]);
+  }, [preset, range, groupBy, selectedBranchId]);
 
   const chartData = rows.map((r) => ({
     period: r.label,
@@ -431,104 +403,39 @@ export const SalesCollectionExpenseReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Date Mode */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Date Range
-              </label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="h-10">
-                  <SelectValue placeholder="Select date range" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="monthly">This Month</SelectItem>
-                  <SelectItem value="quarter">Last 3 Months</SelectItem>
-                  <SelectItem value="yearly">This Year</SelectItem>
-                  <SelectItem value="custom">Custom Range</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Group By */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Group By
-              </label>
-              <Select
-                value={groupBy}
-                onValueChange={(v) => setGroupBy(v as GroupBy)}
-              >
-                <SelectTrigger className="h-10">
-                  <SelectValue placeholder="Group by" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="day">Day</SelectItem>
-                  <SelectItem value="week">Week</SelectItem>
-                  <SelectItem value="month">Month</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+      <ReportHeader
+        title="Sales vs collection vs expenses"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={rows.length > 0}
+        onRefresh={loadReport}
+        onPdf={downloadPdf}
+      >
+        <FilterRow>
+          <div>
+            <FilterLabel>Period</FilterLabel>
+            <ReportPeriodPicker
+              preset={preset}
+              range={range}
+              presets={["this_month", "last_month", "this_quarter", "ytd", "last_12"]}
+              onChange={changePeriod}
+            />
           </div>
-
-          {/* Actions Row */}
-          <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t">
-            <div className="flex gap-2">
-              <Button
-                onClick={loadReport}
-                variant="blue"
-                size="sm"
-                disabled={loading || !selectedBranchId}
-                className="flex-1 sm:flex-initial"
-              >
-                {loading ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                )}
-                Generate
-              </Button>
-              {rows.length > 0 && (
-                <Button onClick={downloadPdf} variant="green" size="sm">
-                  <Download className="h-4 w-4 mr-2" />
-                  Export
-                </Button>
-              )}
-            </div>
+          <div>
+            <FilterLabel>Group by</FilterLabel>
+            <ChipGroup<GroupBy>
+              label="Group by"
+              value={groupBy}
+              onChange={setGroupBy}
+              options={[
+                { value: "day", label: "Day" },
+                { value: "week", label: "Week" },
+                { value: "month", label: "Month" },
+              ]}
+            />
           </div>
-
-          {/* DATE PICKER FOR CUSTOM */}
-          {mode === "custom" && (
-            <div className="mt-2 pt-4 border-t">
-              <label className="text-sm font-medium text-gray-700 mb-3 block">
-                Select Custom Date Range
-              </label>
-              <div className="flex justify-center">
-                <DateRangePicker
-                  onChange={(item) =>
-                    setRange([
-                      {
-                        startDate: item.selection.startDate ?? new Date(),
-                        endDate: item.selection.endDate ?? new Date(),
-                        key: "selection",
-                      },
-                    ])
-                  }
-                  moveRangeOnFirstSelection={false}
-                  ranges={range}
-                />
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        </FilterRow>
+      </ReportHeader>
 
       {/* SUMMARY CARDS */}
       {rows.length > 0 && (

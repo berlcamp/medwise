@@ -1,27 +1,35 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 "use client";
 
-import { dayKeyBoundsUtc, fetchAllResult } from "@/lib/utils/reportDates";
+import {
+  dayKeyBoundsUtc,
+  fetchAllResult,
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import { parseDbTime } from "@/lib/utils/dbTime";
-import { Button } from "@/components/ui/button";
 import { REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
-import { endOfMonth, format, startOfMonth } from "date-fns";
+import { format } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import { Download, Loader2, RefreshCw, Search } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import { Input } from "../ui/input";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { FilterLabel, FilterRow, ReportHeader, SearchBox } from "./ReportKit";
 
 export const CustomerSalesReport = () => {
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
   );
   const [loading, setLoading] = useState(false);
-  const [startDate, setStartDate] = useState(startOfMonth(new Date()));
-  const [endDate, setEndDate] = useState(endOfMonth(new Date()));
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
+  const { startDate, endDate } = range;
   const [reportData, setReportData] = useState<any[]>([]);
   const [search, setSearch] = useState("");
 
@@ -193,81 +201,35 @@ export const CustomerSalesReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Start Date
-              </label>
-              <Input
-                type="date"
-                className="h-10 w-full"
-                value={format(startDate, "yyyy-MM-dd")}
-                onChange={(e) => setStartDate(new Date(e.target.value))}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                End Date
-              </label>
-              <Input
-                type="date"
-                className="h-10 w-full"
-                value={format(endDate, "yyyy-MM-dd")}
-                onChange={(e) => setEndDate(new Date(e.target.value))}
-              />
-            </div>
-
-            <div className="space-y-1.5 flex flex-col justify-end">
-              <div className="flex gap-2">
-                <Button
-                  onClick={fetchData}
-                  variant="blue"
-                  size="sm"
-                  disabled={loading}
-                  className="flex-1 md:flex-initial"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                  )}
-                  Generate
-                </Button>
-                {filteredData.length > 0 && (
-                  <Button onClick={exportPdf} variant="green" size="sm">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export
-                  </Button>
-                )}
-              </div>
-            </div>
+      <ReportHeader
+        title="Customer sales"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={filteredData.length > 0}
+        onRefresh={fetchData}
+        onPdf={exportPdf}
+      >
+        <FilterRow>
+          <div>
+            <FilterLabel>Period</FilterLabel>
+            <ReportPeriodPicker
+              preset={preset}
+              range={range}
+              presets={["this_month", "last_month", "this_quarter", "ytd"]}
+              onChange={(p, r) => {
+                setPreset(p);
+                setRange(r);
+              }}
+            />
           </div>
-
-          {/* Search */}
-          <div className="pt-2 border-t">
-            <label className="text-sm font-medium text-gray-700 mb-2 block">
-              Search Customer
-            </label>
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-              <Input
-                placeholder="Search customer name..."
-                className="pl-10 h-10"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          <SearchBox
+            id="customer-sales-search"
+            value={search}
+            onChange={setSearch}
+            placeholder="Search customer name"
+          />
+        </FilterRow>
+      </ReportHeader>
 
       {/* REPORT TABLE */}
       <Card>

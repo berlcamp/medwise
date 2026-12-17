@@ -5,19 +5,19 @@ import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { fetchExpenseCategoryNames } from "@/lib/utils/expenseCategories";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
+import {
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import { format, parseISO } from "date-fns";
 import {
-  Download,
-  Loader2,
   Receipt,
-  RefreshCw,
   TrendingDown,
   Wallet,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { DateRangePicker } from "react-date-range";
-import "react-date-range/dist/styles.css";
-import "react-date-range/dist/theme/default.css";
 import toast from "react-hot-toast";
 import {
   Bar,
@@ -28,16 +28,10 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Button } from "../ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
 import { CardInfo } from "./CardInfo";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { FilterLabel, FilterRow, PillSelect, ReportHeader } from "./ReportKit";
 
 const ALL = "All";
 
@@ -66,14 +60,8 @@ export const ExpenseReport = () => {
     (state) => state.branch.selectedBranchId
   );
 
-  const [range, setRange] = useState([
-    {
-      startDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-      endDate: new Date(),
-      key: "selection",
-    },
-  ]);
-  const [mode, setMode] = useState("monthly"); // daily / weekly / monthly / custom
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
   const [category, setCategory] = useState(ALL);
   const [categories, setCategories] = useState<string[]>([]);
 
@@ -100,33 +88,6 @@ export const ExpenseReport = () => {
     };
   }, []);
 
-  // 🚀 Auto-update date range on mode change
-  useEffect(() => {
-    const today = new Date();
-    let start: Date = new Date();
-    let end: Date = new Date();
-
-    if (mode === "daily") {
-      start = today;
-      end = today;
-    }
-
-    if (mode === "weekly") {
-      const weekStart = new Date();
-      weekStart.setDate(today.getDate() - 6);
-      start = weekStart;
-      end = today;
-    }
-
-    if (mode === "monthly") {
-      start = new Date(today.getFullYear(), today.getMonth(), 1);
-      end = today;
-    }
-
-    if (mode !== "custom")
-      setRange([{ startDate: start, endDate: end, key: "selection" }]);
-  }, [mode]);
-
   const loadExpenses = async () => {
     if (!selectedBranchId) {
       toast.error("Please select a branch");
@@ -135,8 +96,8 @@ export const ExpenseReport = () => {
 
     setLoading(true);
 
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
+    const start = formatLocalDate(range.startDate);
+    const end = formatLocalDate(range.endDate);
 
     let query = supabase
       .from("expenses")
@@ -203,8 +164,8 @@ export const ExpenseReport = () => {
     if (!rows.length) return;
 
     const meta = [
-      `Period: ${format(range[0].startDate, "MMM dd, yyyy")} - ${format(
-        range[0].endDate,
+      `Period: ${format(range.startDate, "MMM dd, yyyy")} - ${format(
+        range.endDate,
         "MMM dd, yyyy"
       )}`,
       `Category: ${category === ALL ? "All Categories" : category}`,
@@ -265,109 +226,46 @@ export const ExpenseReport = () => {
       loadExpenses();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, range, category, selectedBranchId]);
+  }, [preset, range, category, selectedBranchId]);
 
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Date Mode */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Date Range
-              </label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="h-10">
-                  <SelectValue placeholder="Select date range" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="daily">Today</SelectItem>
-                  <SelectItem value="weekly">This Week</SelectItem>
-                  <SelectItem value="monthly">This Month</SelectItem>
-                  <SelectItem value="custom">Custom Range</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Category */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Category
-              </label>
-              <Select value={category} onValueChange={setCategory}>
-                <SelectTrigger className="h-10">
-                  <SelectValue placeholder="All Categories" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL}>All Categories</SelectItem>
-                  {categories.map((cat) => (
-                    <SelectItem key={cat} value={cat} className="truncate">
-                      {cat}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+      <ReportHeader
+        title="Expenses"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={rows.length > 0}
+        onRefresh={loadExpenses}
+        onPdf={downloadPdf}
+      >
+        <FilterRow>
+          <div>
+            <FilterLabel>Period</FilterLabel>
+            <ReportPeriodPicker
+              preset={preset}
+              range={range}
+              presets={["today", "this_week", "this_month", "last_month", "ytd"]}
+              onChange={(p, r) => {
+                setPreset(p);
+                setRange(r);
+              }}
+            />
           </div>
-
-          {/* Actions Row */}
-          <div className="flex flex-col sm:flex-row gap-2 pt-2 border-t">
-            <div className="flex gap-2">
-              <Button
-                onClick={loadExpenses}
-                variant="blue"
-                size="sm"
-                disabled={loading || !selectedBranchId}
-                className="flex-1 sm:flex-initial"
-              >
-                {loading ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                )}
-                Generate
-              </Button>
-              {rows.length > 0 && (
-                <Button onClick={downloadPdf} variant="green" size="sm">
-                  <Download className="h-4 w-4 mr-2" />
-                  Export
-                </Button>
-              )}
-            </div>
+          <div>
+            <FilterLabel>Category</FilterLabel>
+            <PillSelect
+              label="Expense category"
+              value={category}
+              onChange={setCategory}
+              options={[
+                { value: ALL, label: "All categories" },
+                ...categories.map((c) => ({ value: c, label: c })),
+              ]}
+            />
           </div>
-
-          {/* DATE PICKER FOR CUSTOM */}
-          {mode === "custom" && (
-            <div className="mt-2 pt-4 border-t">
-              <label className="text-sm font-medium text-gray-700 mb-3 block">
-                Select Custom Date Range
-              </label>
-              <div className="flex justify-center">
-                <DateRangePicker
-                  onChange={(item) =>
-                    setRange([
-                      {
-                        startDate: item.selection.startDate ?? new Date(),
-                        endDate: item.selection.endDate ?? new Date(),
-                        key: "selection",
-                      },
-                    ])
-                  }
-                  moveRangeOnFirstSelection={false}
-                  ranges={range}
-                />
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+        </FilterRow>
+      </ReportHeader>
 
       {/* SUMMARY CARDS */}
       {rows.length > 0 && (

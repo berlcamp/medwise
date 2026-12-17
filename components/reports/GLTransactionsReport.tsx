@@ -2,11 +2,14 @@
 "use client";
 
 import { dayKeyBoundsUtc, parseDbTime } from "@/lib/utils/dbTime";
-import { fetchAllResult } from "@/lib/utils/reportDates";
+import {
+  fetchAllResult,
+  formatPeriod,
+  presetRange,
+  type DateRange,
+  type PeriodPreset,
+} from "@/lib/utils/reportDates";
 import { useEffect, useState } from "react";
-import { DateRangePicker } from "react-date-range";
-import "react-date-range/dist/styles.css";
-import "react-date-range/dist/theme/default.css";
 
 import { billingAgencies, REPORTABLE_SALE_TYPES } from "@/lib/constants";
 import { useAppSelector } from "@/lib/redux/hook";
@@ -16,39 +19,28 @@ import { format } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
 import {
   DollarSign,
-  Download,
   Loader2,
   Package,
-  RefreshCw,
   ShoppingCart,
   TrendingUp,
 } from "lucide-react";
 import toast from "react-hot-toast";
-import { Button } from "../ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { CardInfo } from "./CardInfo";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
+import { ReportPeriodPicker } from "./ReportPeriodPicker";
+import { ChipGroup, FilterLabel, ReportHeader } from "./ReportKit";
+
+// "DEPARTMENT OF ... (DSWD)" -> "DSWD"; others keep their name.
+const agencyLabel = (agency: string) => agency.match(/\(([^)]+)\)\s*$/)?.[1] ?? agency;
 
 export default function GLTransactionsReport() {
   const selectedBranchId = useAppSelector(
     (state) => state.branch.selectedBranchId
   );
 
-  const [range, setRange] = useState([
-    {
-      startDate: new Date(),
-      endDate: new Date(),
-      key: "selection",
-    },
-  ]);
+  const [preset, setPreset] = useState<PeriodPreset>("this_month");
+  const [range, setRange] = useState<DateRange>(() => presetRange("this_month"));
 
-  const [mode, setMode] = useState("daily"); // daily / weekly / monthly / custom
   const [loading, setLoading] = useState(false);
   const [reportData, setReportData] = useState<Transaction[]>([]);
   const [selectedBillingAgency, setSelectedBillingAgency] =
@@ -59,33 +51,6 @@ export default function GLTransactionsReport() {
     averageTransaction: 0,
     totalItems: 0,
   });
-
-  // 🚀 Auto-update date range on mode change
-  useEffect(() => {
-    const today = new Date();
-    let start: Date = new Date();
-    let end: Date = new Date();
-
-    if (mode === "daily") {
-      start = today;
-      end = today;
-    }
-
-    if (mode === "weekly") {
-      const weekStart = new Date();
-      weekStart.setDate(today.getDate() - 6);
-      start = weekStart;
-      end = today;
-    }
-
-    if (mode === "monthly") {
-      start = new Date(today.getFullYear(), today.getMonth(), 1);
-      end = today;
-    }
-
-    if (mode !== "custom")
-      setRange([{ startDate: start, endDate: end, key: "selection" }]);
-  }, [mode]);
 
   async function loadGLTransactions() {
     if (!selectedBranchId) {
@@ -103,8 +68,8 @@ export default function GLTransactionsReport() {
       return `${year}-${month}-${day}`;
     };
 
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
+    const start = formatLocalDate(range.startDate);
+    const end = formatLocalDate(range.endDate);
     // Exact UTC bounds for the local days — see lib/utils/dbTime.ts.
     const { from: utcFrom, to: utcTo } = dayKeyBoundsUtc(start, end);
 
@@ -207,8 +172,8 @@ export default function GLTransactionsReport() {
       title: "GL Transactions Report",
       fileName: "GL_Transactions_Report",
       meta: [
-        `Period: ${format(range[0].startDate, "MMM dd, yyyy")} - ${format(
-          range[0].endDate,
+        `Period: ${format(range.startDate, "MMM dd, yyyy")} - ${format(
+          range.endDate,
           "MMM dd, yyyy"
         )}`,
       ],
@@ -242,122 +207,44 @@ export default function GLTransactionsReport() {
       loadGLTransactions();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBranchId, mode, range, selectedBillingAgency]);
+  }, [selectedBranchId, preset, range, selectedBillingAgency]);
 
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {/* Date Mode */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Date Range
-              </label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="Select date range"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="daily">Today</SelectItem>
-                  <SelectItem value="weekly">This Week</SelectItem>
-                  <SelectItem value="monthly">This Month</SelectItem>
-                  <SelectItem value="custom">Custom Range</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Billing Agency Filter */}
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Billing Agency
-              </label>
-              <Select
-                value={selectedBillingAgency}
-                onValueChange={setSelectedBillingAgency}
-              >
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="Select agency"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="all">All Agencies</SelectItem>
-                  {billingAgencies.map((agency) => (
-                    <SelectItem
-                      key={agency}
-                      value={agency}
-                      className="truncate"
-                    >
-                      {agency}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            {/* Actions */}
-            <div className="space-y-1.5 flex flex-col justify-end">
-              <div className="flex gap-2">
-                <Button
-                  onClick={loadGLTransactions}
-                  variant="blue"
-                  size="sm"
-                  disabled={loading || !selectedBranchId}
-                  className="flex-1 md:flex-initial"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                  )}
-                  Generate
-                </Button>
-                {reportData.length > 0 && (
-                  <Button onClick={downloadPdf} variant="green" size="sm">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* DATE PICKER FOR CUSTOM */}
-          {mode === "custom" && (
-            <div className="mt-2 pt-4 border-t">
-              <label className="text-sm font-medium text-gray-700 mb-3 block">
-                Select Custom Date Range
-              </label>
-              <div className="flex justify-center">
-                <DateRangePicker
-                  onChange={(item) =>
-                    setRange([
-                      {
-                        startDate: item.selection.startDate ?? new Date(),
-                        endDate: item.selection.endDate ?? new Date(),
-                        key: "selection",
-                      },
-                    ])
-                  }
-                  moveRangeOnFirstSelection={false}
-                  ranges={range}
-                />
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <ReportHeader
+        title="GL transactions"
+        subtitle={formatPeriod(range)}
+        loading={loading}
+        canExport={reportData.length > 0}
+        onRefresh={loadGLTransactions}
+        onPdf={downloadPdf}
+      >
+        <div>
+          <FilterLabel>Period</FilterLabel>
+          <ReportPeriodPicker
+            preset={preset}
+            range={range}
+            presets={["today", "this_week", "this_month", "last_month", "ytd"]}
+            onChange={(p, r) => {
+              setPreset(p);
+              setRange(r);
+            }}
+          />
+        </div>
+        <div>
+          <FilterLabel>Billing agency</FilterLabel>
+          <ChipGroup
+            label="Billing agency"
+            value={selectedBillingAgency}
+            onChange={setSelectedBillingAgency}
+            options={[
+              { value: "all", label: "All agencies" },
+              ...billingAgencies.map((a) => ({ value: a, label: agencyLabel(a) })),
+            ]}
+          />
+        </div>
+      </ReportHeader>
 
       {/* SUMMARY CARDS */}
       {reportData.length > 0 && (

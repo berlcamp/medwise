@@ -1,27 +1,31 @@
 "use client";
 
 import { StockBatchDetailsModal } from "@/components/StockBatchDetailsModal";
-import { Button } from "@/components/ui/button";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
-import { differenceInDays, format, isBefore, parseISO } from "date-fns";
+import { addDays, differenceInDays, format, isBefore, parseISO, subDays } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import { Download, Loader2, RefreshCw } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import { DateRangePicker } from "react-date-range";
-import "react-date-range/dist/styles.css";
-import "react-date-range/dist/theme/default.css";
 import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "../ui/select";
+import { ChipGroup, FilterLabel, ReportHeader } from "./ReportKit";
 
-const today = new Date();
+// Expiry looks forward: which batches on hand expire within a window.
+type ExpiryWindow = "expired" | "30" | "90" | "180" | "365";
+const WINDOWS: { value: ExpiryWindow; label: string }[] = [
+  { value: "expired", label: "Already expired" },
+  { value: "30", label: "Next 30 days" },
+  { value: "90", label: "Next 90 days" },
+  { value: "180", label: "Next 6 months" },
+  { value: "365", label: "Next 12 months" },
+];
+const windowRange = (w: ExpiryWindow) => {
+  const now = new Date();
+  return w === "expired"
+    ? { startDate: new Date(2000, 0, 1), endDate: subDays(now, 1) }
+    : { startDate: now, endDate: addDays(now, Number(w)) };
+};
 
 type ProductStockExpiry = {
   id: number;
@@ -42,48 +46,12 @@ export const ExpiryReport = () => {
   const [list, setList] = useState<ProductStockExpiry[]>([]);
 
   const [loading, setLoading] = useState(false);
-  const [mode, setMode] = useState("monthly"); // daily / weekly / monthly / custom
+  const [expiryWindow, setExpiryWindow] = useState<ExpiryWindow>("90");
   // Batch number clicked in the table -> batch details modal.
   const [batchStockId, setBatchStockId] = useState<number | null>(null);
 
-  const [range, setRange] = useState([
-    {
-      startDate: today,
-      endDate: new Date(
-        today.getFullYear(),
-        today.getMonth() + 3,
-        today.getDate()
-      ),
-      key: "selection",
-    },
-  ]);
+  const range = windowRange(expiryWindow);
 
-  // 🚀 Auto-update date range on mode change
-  useEffect(() => {
-    const today = new Date();
-    let start: Date = new Date();
-    let end: Date = new Date();
-
-    if (mode === "daily") {
-      start = today;
-      end = today;
-    }
-
-    if (mode === "weekly") {
-      const weekStart = new Date();
-      weekStart.setDate(today.getDate() - 6);
-      start = weekStart;
-      end = today;
-    }
-
-    if (mode === "monthly") {
-      start = new Date(today.getFullYear(), today.getMonth(), 1);
-      end = today;
-    }
-
-    if (mode !== "custom")
-      setRange([{ startDate: start, endDate: end, key: "selection" }]);
-  }, [mode]);
 
   const fetchExpiringStocks = async () => {
     if (!selectedBranchId) {
@@ -101,8 +69,8 @@ export const ExpiryReport = () => {
       return `${year}-${month}-${day}`;
     };
 
-    const start = formatLocalDate(range[0].startDate);
-    const end = formatLocalDate(range[0].endDate);
+    const start = formatLocalDate(range.startDate);
+    const end = formatLocalDate(range.endDate);
 
     try {
       const { data, error } = await supabase
@@ -149,13 +117,14 @@ export const ExpiryReport = () => {
       fetchExpiringStocks();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedBranchId, mode, range]);
+  }, [selectedBranchId, expiryWindow]);
 
   // ---------- EXPORT TO EXCEL ----------
   const exportToPdf = () => {
     exportReportPdf({
       title: "Expiry Report",
       fileName: "expiry_report",
+      meta: [`Showing: ${WINDOWS.find((w) => w.value === expiryWindow)?.label}`],
       columns: [
         "Product",
         "Batch #",
@@ -189,93 +158,23 @@ export const ExpiryReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Date Range
-              </label>
-              <Select value={mode} onValueChange={setMode}>
-                <SelectTrigger className="h-10 w-full">
-                  <SelectValue
-                    placeholder="Select date range"
-                    className="truncate"
-                  />
-                </SelectTrigger>
-                <SelectContent className="max-w-[var(--radix-select-trigger-width)]">
-                  <SelectItem value="daily" className="truncate">
-                    Today
-                  </SelectItem>
-                  <SelectItem value="weekly" className="truncate">
-                    This Week
-                  </SelectItem>
-                  <SelectItem value="monthly" className="truncate">
-                    Next 3 Months
-                  </SelectItem>
-                  <SelectItem value="custom" className="truncate">
-                    Custom Range
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1.5 flex flex-col justify-end">
-              <div className="flex gap-2">
-                <Button
-                  onClick={fetchExpiringStocks}
-                  variant="blue"
-                  size="sm"
-                  disabled={loading}
-                  className="flex-1 md:flex-initial"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                  )}
-                  Generate
-                </Button>
-                {list.length > 0 && (
-                  <Button onClick={exportToPdf} variant="green" size="sm">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export
-                  </Button>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* DATE PICKER FOR CUSTOM */}
-          {mode === "custom" && (
-            <div className="mt-2 pt-4 border-t">
-              <label className="text-sm font-medium text-gray-700 mb-3 block">
-                Select Custom Date Range
-              </label>
-              <div className="flex justify-center">
-                <DateRangePicker
-                  onChange={(item) =>
-                    setRange([
-                      {
-                        startDate: item.selection.startDate ?? new Date(),
-                        endDate: item.selection.endDate ?? new Date(),
-                        key: "selection",
-                      },
-                    ])
-                  }
-                  moveRangeOnFirstSelection={false}
-                  ranges={range}
-                />
-              </div>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+      <ReportHeader
+        title="Expiry"
+        subtitle={
+          expiryWindow === "expired"
+            ? "Batches still on hand that have already expired."
+            : `Batches on hand expiring ${format(range.startDate, "MMM dd, yyyy")} – ${format(range.endDate, "MMM dd, yyyy")}.`
+        }
+        loading={loading}
+        canExport={list.length > 0}
+        onRefresh={fetchExpiringStocks}
+        onPdf={exportToPdf}
+      >
+        <div>
+          <FilterLabel>Expiring</FilterLabel>
+          <ChipGroup<ExpiryWindow> label="Expiry window" value={expiryWindow} onChange={setExpiryWindow} options={WINDOWS} />
+        </div>
+      </ReportHeader>
 
       {/* REPORT TABLE */}
       <Card>

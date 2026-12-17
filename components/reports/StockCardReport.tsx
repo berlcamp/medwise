@@ -2,17 +2,16 @@
 
 import { parseDbTime } from "@/lib/utils/dbTime";
 import { StockBatchDetailsModal } from "@/components/StockBatchDetailsModal";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useAppSelector } from "@/lib/redux/hook";
 import { supabase } from "@/lib/supabase/client";
 import { Branch, Product, User } from "@/types";
 import { format, parseISO } from "date-fns";
 import { exportReportPdf } from "@/lib/utils/reportPdf";
-import { Download, Loader2, RefreshCw, Search } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
+import { ChipGroup, FilterLabel, FilterRow, ReportHeader, SearchBox } from "./ReportKit";
 
 type StockMovement = {
   id: number;
@@ -41,6 +40,7 @@ export const StockCardReport = () => {
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState("all");
   // Batch number clicked in the table -> batch details modal.
   const [batchStockId, setBatchStockId] = useState<number | null>(null);
 
@@ -103,9 +103,20 @@ export const StockCardReport = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedBranchId]);
 
-  const filteredMovements = movements.filter((m) =>
+  const searchedMovements = movements.filter((m) =>
     m.product_name.toLowerCase().includes(filter.toLowerCase())
   );
+  const filteredMovements =
+    typeFilter === "all"
+      ? searchedMovements
+      : searchedMovements.filter((m) => m.type === typeFilter);
+
+  // One chip per movement type found, with how many of each.
+  const typeCounts = new Map<string, number>();
+  searchedMovements.forEach((m) =>
+    typeCounts.set(m.type, (typeCounts.get(m.type) || 0) + 1)
+  );
+  const typeLabel = (t: string) => (t ? t.charAt(0).toUpperCase() + t.slice(1) : "-");
 
   // ---------- EXPORT TO EXCEL ----------
   const exportToPdf = () => {
@@ -152,56 +163,37 @@ export const StockCardReport = () => {
   return (
     <div className="space-y-6">
       {/* FILTERS */}
-      <Card className="border shadow-sm">
-        <CardHeader className="pb-3">
-          <CardTitle className="text-lg font-semibold">
-            Report Filters
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-sm font-medium text-gray-700">
-                Search
-              </label>
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-gray-400" />
-                <Input
-                  placeholder="Search product..."
-                  className="pl-10 h-10"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                />
-              </div>
-            </div>
-
-            <div className="space-y-1.5 flex flex-col justify-end">
-              <div className="flex gap-2">
-                <Button
-                  onClick={fetchStockMovements}
-                  variant="blue"
-                  size="sm"
-                  disabled={loading}
-                  className="flex-1 md:flex-initial"
-                >
-                  {loading ? (
-                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                  ) : (
-                    <RefreshCw className="h-4 w-4 mr-2" />
-                  )}
-                  Refresh
-                </Button>
-                {filteredMovements.length > 0 && (
-                  <Button onClick={exportToPdf} variant="green" size="sm">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export
-                  </Button>
-                )}
-              </div>
-            </div>
+      <ReportHeader
+        title="Stock movements"
+        subtitle="Stock adjustments recorded for this branch (damaged, missing, expired, transfers), newest first."
+        loading={loading}
+        canExport={filteredMovements.length > 0}
+        onRefresh={fetchStockMovements}
+        onPdf={exportToPdf}
+      >
+        <FilterRow>
+          <div>
+            <FilterLabel>Type</FilterLabel>
+            <ChipGroup
+              label="Movement type"
+              value={typeFilter}
+              onChange={setTypeFilter}
+              options={[
+                { value: "all", label: "All", hint: searchedMovements.length.toLocaleString() },
+                ...Array.from(typeCounts.entries())
+                  .sort((a, b) => b[1] - a[1])
+                  .map(([t, n]) => ({ value: t, label: typeLabel(t), hint: n.toLocaleString() })),
+              ]}
+            />
           </div>
-        </CardContent>
-      </Card>
+          <SearchBox
+            id="stock-movements-search"
+            value={filter}
+            onChange={setFilter}
+            placeholder="Search product"
+          />
+        </FilterRow>
+      </ReportHeader>
 
       {/* REPORT TABLE */}
       <Card>
