@@ -12,14 +12,18 @@ import {
 import { useAppSelector } from "@/lib/redux/hook";
 import { cn } from "@/lib/utils";
 import {
+  loadCollectedProfit,
   loadProfitDashboard,
   marginOf,
+  type CollectedProfitData,
   type ProfitDashboardData,
 } from "@/lib/utils/channelProfit";
 import {
   PROFIT_SERIES,
   expenseLabel,
   expenseShare,
+  exportCollectedExcel,
+  exportCollectedPdf,
   exportProfitExcel,
   exportProfitPdf,
   type ProfitSeriesKey,
@@ -43,7 +47,7 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import {
   Bar,
@@ -54,9 +58,12 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { CollectedProfitView } from "./CollectedProfitView";
 import { ReportPeriodPicker } from "./ReportPeriodPicker";
 import {
+  ChipGroup,
   EmptyState,
+  FilterLabel,
   KpiGrid,
   ReportHeader,
   ShowMore,
@@ -65,6 +72,13 @@ import {
   peso,
   type Kpi,
 } from "./ReportKit";
+
+/** What the figures are based on: sales made, or payments received. */
+type Basis = "sales" | "collected";
+const BASIS_OPTIONS: { value: Basis; label: string }[] = [
+  { value: "sales", label: "Sales" },
+  { value: "collected", label: "Payments received" },
+];
 
 const CHANNEL_TITLE: Record<string, string> = {
   bulk: "Bulk",
@@ -119,7 +133,12 @@ export const ProfitReport = ({
 
   const [preset, setPreset] = useState<PeriodPreset>("ytd");
   const [range, setRange] = useState<DateRange>(() => presetRange("ytd"));
+  const [basis, setBasis] = useState<Basis>("sales");
   const [data, setData] = useState<ProfitDashboardData | null>(null);
+  const [collected, setCollected] = useState<CollectedProfitData | null>(null);
+  // Only the latest request may update the page, so switching basis or period
+  // while a report is loading never leaves an older result on screen.
+  const requestId = useRef(0);
   const [loading, setLoading] = useState(false);
   const [hidden, setHidden] = useState<Set<ProfitSeriesKey>>(new Set());
   const [showAllLines, setShowAllLines] = useState(false);
@@ -127,23 +146,28 @@ export const ProfitReport = ({
 
   const load = useCallback(async () => {
     if (!isAdmin || !selectedBranchId) return;
+    const id = ++requestId.current;
     setLoading(true);
     try {
-      const result = await loadProfitDashboard({
-        branchId: selectedBranchId,
-        txTypes,
-        range,
-      });
+      const params = { branchId: selectedBranchId, txTypes, range };
+      if (basis === "collected") {
+        const result = await loadCollectedProfit(params);
+        if (id === requestId.current) setCollected(result);
+        return;
+      }
+      const result = await loadProfitDashboard(params);
+      if (id !== requestId.current) return;
       setData(result);
       setShowAllLines(false);
       setShowAllCollections(false);
     } catch (err) {
+      if (id !== requestId.current) return;
       console.error(err);
       toast.error("Failed to load report");
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [isAdmin, selectedBranchId, txTypes, range]);
+  }, [isAdmin, selectedBranchId, txTypes, range, basis]);
 
   useEffect(() => {
     load();
@@ -160,7 +184,16 @@ export const ProfitReport = ({
   const t = data?.totals;
   const hasSales = !!data && (data.lines.length > 0 || data.collections.length > 0 || data.totals.expenses > 0);
 
+  const isCollected = basis === "collected";
+
   const doExport = (kind: "pdf" | "excel") => {
+    if (isCollected) {
+      if (!collected) return;
+      const args = { title, fileName, range, data: collected };
+      if (kind === "pdf") exportCollectedPdf(args);
+      else exportCollectedExcel(args);
+      return;
+    }
     if (!data) return;
     const args = { title, fileName, range, data, showChannels: isCombined };
     try {
@@ -279,11 +312,11 @@ export const ProfitReport = ({
         subtitle={
           <>
             {formatPeriod(range)}
-            {data && ` · ${data.months.length} month${data.months.length === 1 ? "" : "s"}`}
+            {!isCollected && data && ` · ${data.months.length} month${data.months.length === 1 ? "" : "s"}`}
           </>
         }
         loading={loading}
-        canExport={hasSales}
+        canExport={isCollected ? !!collected?.rows.length : hasSales}
         onRefresh={load}
         onPdf={() => doExport("pdf")}
         onExcel={() => doExport("excel")}
@@ -296,7 +329,21 @@ export const ProfitReport = ({
             setRange(r);
           }}
         />
+        <div>
+          <FilterLabel>Based on</FilterLabel>
+          <ChipGroup<Basis>
+            label="Report basis"
+            value={basis}
+            onChange={setBasis}
+            options={BASIS_OPTIONS}
+          />
+        </div>
       </ReportHeader>
+
+      {isCollected ? (
+        <CollectedProfitView data={collected} loading={loading} />
+      ) : (
+      <>
 
       {!loading && noCost.count > 0 && (
         <div
@@ -577,6 +624,8 @@ export const ProfitReport = ({
             </Tabs>
           </CardContent>
         </Card>
+      )}
+      </>
       )}
     </div>
   );

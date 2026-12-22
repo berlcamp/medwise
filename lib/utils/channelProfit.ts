@@ -59,6 +59,29 @@ export interface CollectionRow {
   amount: number;
 }
 
+/** A payment with the cost and profit of the sale it pays for, pro rata. */
+export interface CollectedRow extends CollectionRow {
+  /** Date of the invoice being paid ("" for a consignment, which has many). */
+  saleDate: string;
+  cost: number;
+  profit: number;
+  /** Some of the goods paid for have no purchase cost, so profit is overstated. */
+  missingCost: boolean;
+}
+
+export interface CollectedTotals {
+  payments: number;
+  collected: number;
+  cost: number;
+  profit: number;
+}
+
+export interface CollectedProfitData {
+  totals: CollectedTotals;
+  months: (CollectedTotals & { month: string })[];
+  rows: CollectedRow[];
+}
+
 export interface Totals {
   sales: number;
   cost: number;
@@ -300,6 +323,64 @@ export async function loadProfitDashboard(params: {
 }
 
 /**
+ * "Payments received" basis: every payment dated in the period, whenever the
+ * sale was made. Each payment carries cost in proportion to its sale's
+ * cost-to-revenue ratio, so a partial payment recognises a partial profit.
+ */
+export async function loadCollectedProfit(params: {
+  branchId: number;
+  txTypes: string[];
+  range: DateRange;
+}): Promise<CollectedProfitData> {
+  const { branchId, txTypes, range } = params;
+  const { from, to } = dayBoundsUtc(range.startDate, range.endDate);
+
+  const [invoice, consignment] = await Promise.all([
+    txTypes.some((t) => t !== "consignment_sale")
+      ? loadInvoicePayments(branchId, txTypes, range, from, to, true)
+      : Promise.resolve([] as CollectedRow[]),
+    txTypes.includes("consignment_sale")
+      ? loadConsignmentPayments(branchId, range, from, to, true)
+      : Promise.resolve([] as CollectedRow[]),
+  ]);
+  const rows = [...invoice, ...consignment].sort((a, b) => a.date.localeCompare(b.date));
+
+  const empty = (): CollectedTotals => ({ payments: 0, collected: 0, cost: 0, profit: 0 });
+  const totals = empty();
+  const months = monthsInRange(range).map((month) => ({ month, ...empty() }));
+  const byMonth = new Map(months.map((m) => [m.month, m]));
+  rows.forEach((r) => {
+    [totals, byMonth.get(localMonthKey(r.date))].forEach((t) => {
+      if (!t) return;
+      t.payments += 1;
+      t.collected += r.amount;
+      t.cost += r.cost;
+      t.profit += r.profit;
+    });
+  });
+
+  return { totals, months, rows };
+}
+
+const ITEM_COST_FIELDS =
+  "transaction_items(quantity, total, stock:product_stock_id(purchase_price))";
+
+/** Splits a payment into cost and profit using the items it pays for. */
+function costOfPayment(amount: number, items: any[]) {
+  let revenue = 0;
+  let itemCost = 0;
+  let missingCost = items.length === 0;
+  items.forEach((i) => {
+    const unitCost = num(i.stock?.purchase_price);
+    revenue += num(i.total);
+    itemCost += unitCost * num(i.quantity);
+    if (unitCost <= 0 && num(i.total) > 0) missingCost = true;
+  });
+  const cost = revenue > 0 ? (amount * itemCost) / revenue : 0;
+  return { cost, profit: amount - cost, missingCost };
+}
+
+/**
  * Invoice payments in the period, matched to their sale by the database: the
  * inner join keeps only payments on this branch's sales of these channels, in
  * one query instead of fetching every branch's payments and looking their
@@ -310,13 +391,15 @@ async function loadInvoicePayments(
   txTypes: string[],
   range: DateRange,
   from: string,
-  to: string
-): Promise<CollectionRow[]> {
+  to: string,
+  /** Also load each sale's items, to fill in cost and profit. */
+  withCost = false
+): Promise<CollectedRow[]> {
   const payments = await fetchAllRows(() =>
     supabase
       .from("transaction_payments")
       .select(
-        "id, amount, payment_date, payment_method, sale:transaction_id!inner(transaction_number, customer_name, transaction_type, branch_id)"
+        `id, amount, payment_date, payment_method, sale:transaction_id!inner(transaction_number, customer_name, transaction_type, branch_id, created_at${withCost ? `, ${ITEM_COST_FIELDS}` : ""})`
       )
       .eq("sale.branch_id", branchId)
       .in("sale.transaction_type", txTypes)
@@ -336,6 +419,8 @@ async function loadInvoicePayments(
       customer: p.sale.customer_name || "-",
       method: p.payment_method || "-",
       amount: num(p.amount),
+      saleDate: p.sale.created_at || "",
+      ...costOfPayment(num(p.amount), p.sale.transaction_items || []),
     }));
 }
 
@@ -344,13 +429,15 @@ async function loadConsignmentPayments(
   branchId: number,
   range: DateRange,
   from: string,
-  to: string
-): Promise<CollectionRow[]> {
+  to: string,
+  /** Also load each sale's items, to fill in cost and profit. */
+  withCost = false
+): Promise<CollectedRow[]> {
   const payments = await fetchAllRows(() =>
     supabase
       .from("consignment_payments")
       .select(
-        "id, amount, payment_date, payment_method, consignment:consignment_id!inner(consignment_number, customer_name, branch_id)"
+        `id, amount, payment_date, payment_method, consignment:consignment_id!inner(consignment_number, customer_name, branch_id${withCost ? `, sales:transactions!consignment_id(transaction_type, ${ITEM_COST_FIELDS})` : ""})`
       )
       .eq("consignment.branch_id", branchId)
       .gte("payment_date", from)
@@ -369,6 +456,13 @@ async function loadConsignmentPayments(
       customer: p.consignment.customer_name || "-",
       method: p.payment_method || "-",
       amount: num(p.amount),
+      saleDate: "",
+      ...costOfPayment(
+        num(p.amount),
+        (p.consignment.sales || [])
+          .filter((t: any) => t.transaction_type === "consignment_sale")
+          .flatMap((t: any) => t.transaction_items || [])
+      ),
     }));
 }
 

@@ -3,10 +3,11 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import * as XLSX from "xlsx";
 import { format } from "date-fns";
-import { BRAND_NAME, HEAD_FILL } from "@/lib/utils/reportPdf";
-import { buildSheet, PCT_FMT } from "@/lib/utils/reportExcel";
+import { BRAND_NAME, HEAD_FILL, exportReportPdf } from "@/lib/utils/reportPdf";
+import { buildSheet, downloadWorkbook, PCT_FMT } from "@/lib/utils/reportExcel";
 import {
   marginOf,
+  type CollectedProfitData,
   type ProfitDashboardData,
 } from "@/lib/utils/channelProfit";
 import { formatDbTime, formatPeriod, monthLabel, type DateRange } from "@/lib/utils/reportDates";
@@ -542,4 +543,110 @@ export function exportProfitExcel({ title, fileName, range, data, showChannels }
   );
 
   XLSX.writeFile(wb, `${fileName}_${stamp()}.xlsx`);
+}
+
+// =====================================================================
+// "Payments received" basis
+// =====================================================================
+
+interface CollectedExportArgs {
+  title: string;
+  fileName: string;
+  range: DateRange;
+  data: CollectedProfitData;
+}
+
+const COLLECTED_BASIS = "Basis: Collected (payments received)";
+const COLLECTED_NOTE =
+  "Note: Cash received in the period, including payments on sales from earlier periods. It is not the sales total for these dates.";
+
+const saleDateOf = (v: string) => formatDbTime(v, "MMM dd, yyyy");
+
+export function exportCollectedPdf({ title, fileName, range, data }: CollectedExportArgs) {
+  const t = data.totals;
+  exportReportPdf({
+    title,
+    fileName: `${fileName}_Payments_Received`,
+    meta: [`Period: ${formatPeriod(range)}`, COLLECTED_BASIS, COLLECTED_NOTE],
+    summary: [
+      { label: "Collected", value: money(t.collected) },
+      { label: "Est. cost", value: money(t.cost) },
+      { label: "Est. profit", value: money(t.profit) },
+      { label: "Margin", value: pct(marginOf(t.profit, t.collected)) },
+    ],
+    columns: [
+      "Payment date",
+      "Reference",
+      "Sale date",
+      "Customer",
+      "Method",
+      "Collected",
+      "Est. cost",
+      "Est. profit",
+      "Margin",
+    ],
+    numericColumns: [5, 6, 7, 8],
+    rows: data.rows.map((r) => [
+      fmtDateTime(r.date),
+      r.reference,
+      saleDateOf(r.saleDate),
+      r.customer,
+      r.method,
+      money(r.amount),
+      money(r.cost),
+      money(r.profit),
+      pct(marginOf(r.profit, r.amount)),
+    ]),
+  });
+}
+
+export function exportCollectedExcel({ title, fileName, range, data }: CollectedExportArgs) {
+  const t = data.totals;
+  downloadWorkbook(`${fileName}_Payments_Received`, [
+    {
+      name: "Monthly",
+      headerRows: 6,
+      money: [2, 3, 4],
+      pct: [5],
+      widths: [14, 12, 16, 16, 16, 10],
+      rows: [
+        [title],
+        [`Period: ${formatPeriod(range)}`],
+        [COLLECTED_BASIS],
+        [COLLECTED_NOTE],
+        [],
+        ["Month", "Payments", "Collected", "Est. cost", "Est. profit", "Margin"],
+        ...data.months.map((m) => [
+          monthLabel(m.month),
+          m.payments,
+          m.collected,
+          m.cost,
+          m.profit,
+          ratio(m.profit, m.collected),
+        ]),
+        ["Total", t.payments, t.collected, t.cost, t.profit, ratio(t.profit, t.collected)],
+      ],
+    },
+    {
+      name: "Payments",
+      money: [6, 7, 8],
+      pct: [9],
+      widths: [18, 14, 18, 14, 28, 14, 15, 15, 15, 10],
+      rows: [
+        ["Payment date", "Source", "Reference", "Sale date", "Customer", "Method", "Collected", "Est. cost", "Est. profit", "Margin"],
+        ...data.rows.map((r) => [
+          fmtDateTime(r.date),
+          r.source,
+          r.reference,
+          saleDateOf(r.saleDate),
+          r.customer,
+          r.method,
+          r.amount,
+          r.cost,
+          r.profit,
+          ratio(r.profit, r.amount),
+        ]),
+      ],
+    },
+  ]);
 }
